@@ -1,53 +1,21 @@
 import http from 'node:http';
 import { readFile, mkdir, writeFile, rename, rm } from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
+import { openDatabase } from './database.mjs';
 import { optionSpeech, parseBank } from './bank.mjs';
 
 const root = new URL('./', import.meta.url);
 const cache = new URL('cache/', root);
-const storage = new URL('data/', root);
-await Promise.all([mkdir(cache, { recursive: true }), mkdir(storage, { recursive: true })]);
-const db = new DatabaseSync(process.env.TEST_DB || fileURLToPath(new URL('test.sqlite', storage)));
-db.exec(`
-  PRAGMA foreign_keys = ON;
-  CREATE TABLE IF NOT EXISTS banks (
-    id INTEGER PRIMARY KEY, filename TEXT NOT NULL, raw TEXT NOT NULL, digest TEXT NOT NULL UNIQUE
-  );
-  CREATE TABLE IF NOT EXISTS questions (
-    id INTEGER PRIMARY KEY, bank_id INTEGER NOT NULL REFERENCES banks(id), topic TEXT NOT NULL,
-    stem TEXT NOT NULL, options TEXT NOT NULL, key TEXT NOT NULL, solution TEXT NOT NULL, subject TEXT
-  );
-  CREATE TABLE IF NOT EXISTS attempts (
-    id INTEGER PRIMARY KEY, topic TEXT, started TEXT NOT NULL, finished TEXT, subject TEXT
-  );
-  CREATE TABLE IF NOT EXISTS answers (
-    attempt_id INTEGER NOT NULL REFERENCES attempts(id), position INTEGER NOT NULL,
-    question_id INTEGER NOT NULL REFERENCES questions(id), selected TEXT, answered TEXT,
-    PRIMARY KEY (attempt_id, position)
-  );
-`);
-
-function transaction(callback) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = callback();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK');
+const hosted = process.env.VERCEL === '1';
+let database;
+function useDb(callback, write = false) {
+  database ??= openDatabase({ hosted }).catch(error => {
+    database = undefined;
     throw error;
-  }
+  });
+  return database.then(db => db.use(callback, write));
 }
-
-transaction(() => {
-  for (const table of ['questions', 'attempts']) {
-    if (!db.prepare(`PRAGMA table_info(${table})`).all().some(column => column.name === 'subject')) {
-      db.exec(`ALTER TABLE ${table} ADD COLUMN subject TEXT`);
-    }
-  }
-});
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const model = process.env.TTS_MODEL || 'gpt-4o-mini-tts';
@@ -62,19 +30,59 @@ async function generateAudio(input, voice) {
   if (supportsInstructions) settings.instructions = instructions;
   const key = digest(JSON.stringify([model, voice, settings.instructions ?? null, input]));
   if (!pending.has(key)) {
-    const job = loadAudio(new URL(key + '.mp3', cache), settings);
+    const job = loadAudio(key + '.mp3', settings);
     pending.set(key, job);
     job.finally(() => pending.delete(key)).catch(() => {});
   }
   return pending.get(key);
 }
 
-async function loadAudio(path, settings) {
-  try {
-    const data = await readFile(path);
-    if (data.length) return data;
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+async function loadAudio(filename, settings) {
+  if (!hosted) return loadOrGenerate(filename, settings);
+
+  // The promise map only coordinates requests in the same Vercel instance.
+  const owner = randomUUID();
+  const deadline = Date.now() + 105000;
+  const blob = await import('@vercel/blob');
+  if (!process.env.BLOB_READ_WRITE_TOKEN) throw new HttpError(503, 'El almacenamiento de audio no está configurado.');
+  while (Date.now() < deadline) {
+    const stored = await readHostedAudio(blob, filename);
+    if (stored) return stored;
+    const lock = await useDb(db => db.execute(`
+      INSERT INTO audio_locks (filename, owner, expires) VALUES (?, ?, ?)
+      ON CONFLICT(filename) DO UPDATE SET owner = excluded.owner, expires = excluded.expires
+      WHERE audio_locks.expires <= ?
+    `, [filename, owner, Date.now() + 120000, Date.now()]));
+    if (lock.changes) {
+      try {
+        const cached = await readHostedAudio(blob, filename);
+        if (cached) return cached;
+        if (Date.now() > deadline - 25000) throw new HttpError(503, 'Vuelve a pulsar Leer de nuevo para preparar el audio.');
+        return await loadOrGenerate(filename, settings, blob);
+      } finally {
+        await useDb(db => db.execute('DELETE FROM audio_locks WHERE filename = ? AND owner = ?', [filename, owner]))
+          .catch(error => console.error('Error al liberar la reserva de audio', error));
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 1500));
+  }
+  throw new HttpError(503, 'El audio sigue preparándose. Vuelve a pulsar Leer de nuevo.');
+}
+
+async function readHostedAudio(blob, filename) {
+  const stored = await blob.get(filename, { access: 'private', useCache: false });
+  if (stored?.statusCode === 200) return Buffer.from(await new Response(stored.stream).arrayBuffer());
+}
+
+async function loadOrGenerate(filename, settings, blob) {
+  const path = new URL(filename, cache);
+  if (!blob) {
+    try {
+      const data = await readFile(path);
+      if (data.length) return data;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
   }
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey || apiKey === 'pega_tu_clave_aqui') {
@@ -89,6 +97,11 @@ async function loadAudio(path, settings) {
   if (!response.ok) throw new HttpError(502, `OpenAI devolvió HTTP ${response.status} al generar el audio.`);
   const data = Buffer.from(await response.arrayBuffer());
   if (!data.length) throw new HttpError(502, 'OpenAI devolvió un audio vacío.');
+  if (hosted) {
+    await blob.put(filename, data, { access: 'private', contentType: 'audio/mpeg', allowOverwrite: true });
+    return data;
+  }
+  await mkdir(cache, { recursive: true });
   const temp = new URL(path.href + '.' + randomUUID() + '.tmp');
   try {
     await writeFile(temp, data);
@@ -148,69 +161,74 @@ function importBank({ raw, filename, topic, subject }) {
   const identity = [raw, questions.map(question => question.topic)];
   if (subject) identity.push(subject);
   const hash = digest(JSON.stringify(identity));
-  return transaction(() => {
-    const bank = db.prepare('INSERT OR IGNORE INTO banks (filename, raw, digest) VALUES (?, ?, ?)').run(filename, raw, hash);
+  return useDb(async db => {
+    const bank = await db.execute('INSERT OR IGNORE INTO banks (filename, raw, digest) VALUES (?, ?, ?)', [filename, raw, hash]);
     if (!bank.changes) return { count: questions.length, duplicate: true };
-    const insert = db.prepare('INSERT INTO questions (bank_id, topic, stem, options, key, solution, subject) VALUES (?, ?, ?, ?, ?, ?, ?)');
-    for (const question of questions) {
-      insert.run(bank.lastInsertRowid, question.topic, question.stem, JSON.stringify(question.options), question.key, question.solution, subject);
+    for (let offset = 0; offset < questions.length; offset += 25) {
+      const group = questions.slice(offset, offset + 25);
+      await db.execute(`INSERT INTO questions (bank_id, topic, stem, options, key, solution, subject)
+        VALUES ${group.map(() => '(?, ?, ?, ?, ?, ?, ?)').join(', ')}`, group.flatMap(question =>
+        [bank.lastInsertRowid, question.topic, question.stem, JSON.stringify(question.options), question.key, question.solution, subject]));
     }
     return { count: questions.length, duplicate: false };
-  });
+  }, true);
 }
 
 function startAttempt({ topic, subject }) {
   subject = readSubject(subject);
   if (topic !== null && typeof topic !== 'string') throw new HttpError(400, 'Tema no válido.');
-  return transaction(() => {
-    const questions = db.prepare(`
+  return useDb(async db => {
+    const questions = await db.all(`
       SELECT id, stem, options FROM questions
       WHERE (? IS NULL OR topic = ?) AND (? IS NULL OR subject = ?) ORDER BY id
-    `).all(topic, topic, subject, subject);
+    `, [topic, topic, subject, subject]);
     if (!questions.length) throw new HttpError(400, 'No hay preguntas para el tema seleccionado.');
-    const { lastInsertRowid: id } = db.prepare('INSERT INTO attempts (topic, started, subject) VALUES (?, ?, ?)').run(topic, new Date().toISOString(), subject);
-    const insert = db.prepare('INSERT INTO answers (attempt_id, position, question_id) VALUES (?, ?, ?)');
-    questions.forEach((question, index) => insert.run(id, index, question.id));
+    const { lastInsertRowid: id } = await db.execute('INSERT INTO attempts (topic, started, subject) VALUES (?, ?, ?)', [topic, new Date().toISOString(), subject]);
+    await db.execute(`INSERT INTO answers (attempt_id, position, question_id)
+      SELECT ?, ROW_NUMBER() OVER (ORDER BY id) - 1, id FROM questions
+      WHERE (? IS NULL OR topic = ?) AND (? IS NULL OR subject = ?)`, [id, topic, topic, subject, subject]);
     return { id, questions: questions.map(question => ({ ...question, options: JSON.parse(question.options) })) };
-  });
+  }, true);
 }
 
 function recordAnswer({ attempt, position, selected }) {
   if (!Number.isSafeInteger(attempt) || !Number.isSafeInteger(position) || typeof selected !== 'string') {
     throw new HttpError(400, 'Respuesta no válida.');
   }
-  return transaction(() => {
-    const entry = db.prepare(`
+  return useDb(async db => {
+    const [entry] = await db.all(`
       SELECT a.selected, q.options, q.key, q.solution FROM answers a
       JOIN questions q ON q.id = a.question_id WHERE a.attempt_id = ? AND a.position = ?
-    `).get(attempt, position);
+    `, [attempt, position]);
     if (!entry) throw new HttpError(404, 'Pregunta del intento no encontrada.');
     if (entry.selected !== null && entry.selected !== selected) throw new HttpError(409, 'Esta pregunta ya está corregida.');
     if (!JSON.parse(entry.options).some(option => option.key === selected)) throw new HttpError(400, 'La opción no existe.');
     if (entry.selected === null) {
       const now = new Date().toISOString();
-      db.prepare('UPDATE answers SET selected = ?, answered = ? WHERE attempt_id = ? AND position = ?').run(selected, now, attempt, position);
-      db.prepare(`UPDATE attempts SET finished = ? WHERE id = ? AND finished IS NULL
-        AND NOT EXISTS (SELECT 1 FROM answers WHERE attempt_id = ? AND selected IS NULL)`).run(now, attempt, attempt);
+      await db.execute('UPDATE answers SET selected = ?, answered = ? WHERE attempt_id = ? AND position = ?', [selected, now, attempt, position]);
+      await db.execute(`UPDATE attempts SET finished = ? WHERE id = ? AND finished IS NULL
+        AND NOT EXISTS (SELECT 1 FROM answers WHERE attempt_id = ? AND selected IS NULL)`, [now, attempt, attempt]);
     }
     return { correct: selected === entry.key, solution: entry.solution };
-  });
+  }, true);
 }
 
 function summary() {
-  const topics = db.prepare(`
-    SELECT q.subject, q.topic, COUNT(DISTINCT q.id) AS questions, COUNT(a.selected) AS answered,
-           SUM(CASE WHEN a.selected = q.key THEN 1 ELSE 0 END) AS correct
-    FROM questions q LEFT JOIN answers a ON a.question_id = q.id GROUP BY q.subject, q.topic
-    ORDER BY q.subject, CAST(q.topic AS INTEGER), q.topic
-  `).all();
-  const history = db.prepare(`
-    SELECT t.id, t.subject, t.topic, t.started, t.finished, COUNT(*) AS total,
-      COUNT(a.selected) AS answered, SUM(CASE WHEN a.selected = q.key THEN 1 ELSE 0 END) AS correct
-    FROM attempts t JOIN answers a ON a.attempt_id = t.id JOIN questions q ON q.id = a.question_id
-    GROUP BY t.id ORDER BY t.id DESC
-  `).all();
-  return { topics, history };
+  return useDb(async db => {
+    const topics = await db.all(`
+      SELECT q.subject, q.topic, COUNT(DISTINCT q.id) AS questions, COUNT(a.selected) AS answered,
+             SUM(CASE WHEN a.selected = q.key THEN 1 ELSE 0 END) AS correct
+      FROM questions q LEFT JOIN answers a ON a.question_id = q.id GROUP BY q.subject, q.topic
+      ORDER BY q.subject, CAST(q.topic AS INTEGER), q.topic
+    `);
+    const history = await db.all(`
+      SELECT t.id, t.subject, t.topic, t.started, t.finished, COUNT(*) AS total,
+        COUNT(a.selected) AS answered, SUM(CASE WHEN a.selected = q.key THEN 1 ELSE 0 END) AS correct
+      FROM attempts t JOIN answers a ON a.attempt_id = t.id JOIN questions q ON q.id = a.question_id
+      GROUP BY t.id ORDER BY t.id DESC
+    `);
+    return { topics, history };
+  });
 }
 
 const files = {
@@ -221,25 +239,38 @@ const files = {
 const port = Number(process.env.PORT || 3000);
 const validHosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
 
-const server = http.createServer(async (req, res) => {
+export default async function handleRequest(req, res) {
+  res.setHeader('Cache-Control', 'no-store');
   try {
-    if (!validHosts.has(req.headers.host)) throw new HttpError(403, 'Host no permitido.');
-    if (req.method === 'GET' && Object.hasOwn(files, req.url)) {
-      const [path, type] = files[req.url];
+    const url = new URL(req.url, 'http://localhost');
+    const operation = url.searchParams.get('operation');
+    const path = url.pathname === '/api/quiz' ? (operation ? '/api/' + operation : '/') : url.pathname;
+    if (hosted) {
+      authenticate(req, res);
+      if (req.method === 'POST' && req.headers.origin !== `https://${req.headers.host}`) {
+        throw new HttpError(403, 'Origen no permitido.');
+      }
+    } else {
+      if (!validHosts.has(req.headers.host)) throw new HttpError(403, 'Host no permitido.');
+      if (req.method === 'POST' && req.headers.origin !== `http://${req.headers.host}`) {
+        throw new HttpError(403, 'Origen no permitido.');
+      }
+    }
+    if (req.method === 'GET' && Object.hasOwn(files, path)) {
+      const [file, type] = files[path];
       res.setHeader('Content-Type', type + '; charset=utf-8');
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      return res.end(await readFile(new URL(path, root)));
+      return res.end(await readFile(new URL(file, root)));
     }
-    if (req.method === 'GET' && req.url === '/api/summary') return json(res, summary());
+    if (req.method === 'GET' && path === '/api/summary') return json(res, await summary());
     if (req.method !== 'POST') throw new HttpError(404, 'Ruta no encontrada.');
-    if (req.headers.origin !== `http://${req.headers.host}`) throw new HttpError(403, 'Origen no permitido.');
     const body = await readJson(req);
-    if (req.url === '/api/import') return json(res, importBank(body));
-    if (req.url === '/api/attempt') return json(res, startAttempt(body), 201);
-    if (req.url === '/api/answer') return json(res, recordAnswer(body));
-    if (req.url === '/api/speech') {
+    if (path === '/api/import') return json(res, await importBank(body));
+    if (path === '/api/attempt') return json(res, await startAttempt(body), 201);
+    if (path === '/api/answer') return json(res, await recordAnswer(body));
+    if (path === '/api/speech') {
       if (!Number.isSafeInteger(body.id) || !voices.includes(body.voice)) throw new HttpError(400, 'Pregunta o voz no válidas.');
-      const question = db.prepare('SELECT stem, options FROM questions WHERE id = ?').get(body.id);
+      const [question] = await useDb(db => db.all('SELECT stem, options FROM questions WHERE id = ?', [body.id]));
       if (!question) throw new HttpError(404, 'Pregunta no encontrada.');
       const input = [question.stem, ...JSON.parse(question.options).map(optionSpeech)].join('\n\n');
       const data = await generateAudio(input, body.voice);
@@ -251,8 +282,9 @@ const server = http.createServer(async (req, res) => {
     if (!(error instanceof HttpError)) console.error(error);
     if (!res.headersSent) json(res, { error: error.status ? error.message : 'La operación no pudo completarse.' }, error.status || 500);
   }
-});
-if (process.argv.includes('--import-local-banks')) {
+}
+
+async function importLocalBanks() {
   for (const [subject, directory] of [['ia', '../Tests_ia/'], ['filo', '../Tests_filo/']]) {
     let count = 0;
     let added = 0;
@@ -263,13 +295,27 @@ if (process.argv.includes('--import-local-banks')) {
       if (!new RegExp(`^Unidad +${unit}\\.\\s*$`, 'im').test(raw.split(/\r?\n/, 1)[0].replace(/^\uFEFF/, ''))) {
         throw new Error(`La cabecera de ${directory}${filename} no coincide con su tema.`);
       }
-      const result = importBank({ raw, filename, subject, topic: String(unit) });
+      const result = await importBank({ raw, filename, subject, topic: String(unit) });
       count += result.count;
       if (!result.duplicate) added += result.count;
     }
     console.log(`${subject}: ${count} preguntas comprobadas, ${added} nuevas.`);
   }
-  db.close();
-} else {
-  server.listen(port, '127.0.0.1', () => console.log(`Abre http://127.0.0.1:${port}`));
+  (await database)?.close();
+}
+
+function authenticate(req, res) {
+  const password = process.env.APP_PASSWORD;
+  if (!password || password.length < 20) throw new HttpError(503, 'Configura APP_PASSWORD para habilitar el acceso.');
+  const expected = 'Basic ' + Buffer.from('estudio:' + password).toString('base64');
+  const actual = req.headers.authorization || '';
+  if (!timingSafeEqual(Buffer.from(digest(expected), 'hex'), Buffer.from(digest(actual), 'hex'))) {
+    res.setHeader('WWW-Authenticate', 'Basic realm="Test por voz"');
+    throw new HttpError(401, 'Identifícate para acceder a Test por voz.');
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.includes('--import-local-banks')) await importLocalBanks();
+  else http.createServer(handleRequest).listen(port, '127.0.0.1', () => console.log(`Abre http://127.0.0.1:${port}`));
 }

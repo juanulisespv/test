@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "outputDirectory": "public",
+  "functions": {
+    "api/quiz.mjs": {
+      "includeFiles": "public/**",
+      "maxDuration": 180
+    }
+  },
+  "rewrites": [
+    { "source": "/", "destination": "/api/quiz" },
+    { "source": "/api/:operation(summary|import|attempt|answer|speech)", "destination": "/api/quiz?operation=:operation" }
+  ]
+}
