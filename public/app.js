@@ -246,12 +246,14 @@ const phoneticOptions = {
 function interpret(transcript, corrected) {
   const words = transcript.toLowerCase().normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]+/g, ' ').trim()
-    .replace(/^por favor /, '').replace(/ por favor$/, '');
-  if (/^(repite|repetir|repitela|repiteme|repitemela|repitemelo|otra vez|(?:repite|repiteme|puedes repetir)(?: la pregunta| la))$/.test(words)) return 'repeat';
-  if (corrected && /^(siguiente|continua|avanza|no|no repetir|no repitas)$/.test(words)) return 'next';
-  if (corrected && words === 'si') return 'repeat';
+    .replace(/^(?:(?:por favor|vale|pues|bueno|a ver) )+/, '')
+    .replace(/(?: (?:por favor|gracias|creo))+$|^(?:por favor|gracias|creo)$/, '');
+  if (/^(?:(?:(?:me|me la|la) )?(?:puedes|podrias)|quiero|quiero que)? ?(?:(?:repite|repetir|repitas|repiteme|vuelve a leer|volver a leer|vuelvas a leer|lee)(?: (?:la|esta|esa) pregunta)?|repitela|repetirla|repitemela|repitemelo|otra vez)(?: (?:otra vez|de nuevo))?$/.test(words)) return 'repeat';
+  if (/^(?:(?:puedes|podrias|quiero) )?(?:para|parar|deten|detener|termina|terminar|sal del|salir del)(?: el)? (?:test|repaso)$/.test(words)) return 'stop';
+  if (corrected && /^(?:siguiente|la siguiente|continua|avanza|pasa a la siguiente|no|no repetir|no repitas)$/.test(words)) return 'next';
+  if (corrected && /^(?:si|si repite)$/.test(words)) return 'repeat';
   if (corrected) return undefined;
-  const choice = words.replace(/^(?:(?:mi respuesta es|respuesta|opcion|es) )?(?:la )?/, '');
+  const choice = words.replace(/^(?:(?:creo|pienso|diria) que )?(?:(?:mi respuesta|la respuesta|la correcta) (?:es|seria) |(?:me quedo con|elijo|escojo|selecciono|marco|pon|marca|digo|voy con|es|seria|respuesta) )?(?:la )?(?:(?:opcion|letra) )?/, '');
   const phonetic = /^(?:(a|b|be|v|ve|c|ce|se|d|de) (?:de )?)?(?:de )?(asturias|barcelona|casa|dedo)$/.exec(choice);
   if (phonetic) {
     const [, name, word] = phonetic;
@@ -311,7 +313,7 @@ function listen({ automatic = false, rapidEnds = 0, failures = 0 } = {}) {
     timeout = setTimeout(() => finish(true, noResponse), 20000);
     status(feedback ? 'Escuchando… Di «sí» para repetir o «no» para avanzar.' : 'Escuchando… Di, por ejemplo, «B de Barcelona» o «repítemelo».');
   };
-  const validCommand = command => command === 'repeat' || command === 'next'
+  const validCommand = command => command === 'repeat' || command === 'next' || command === 'stop'
     || (!feedback && attempt.questions[position].options.some(option => option.key === command));
   recognition.onresult = event => {
     const result = event.results[event.resultIndex];
@@ -323,6 +325,7 @@ function listen({ automatic = false, rapidEnds = 0, failures = 0 } = {}) {
     finish(true, () => {
       if (command === 'repeat') readQuestion();
       else if (command === 'next') next();
+      else if (command === 'stop') leavePractice();
       else if (command) answer(command, { spoken: true });
       else retry(`No he entendido «${transcript}».`);
     });
@@ -624,7 +627,7 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 $('next').onclick = next;
-$('leave').onclick = () => {
+function leavePractice() {
   cancel();
   attempt = undefined;
   feedback = undefined;
@@ -634,7 +637,8 @@ $('leave').onclick = () => {
   $('exercise').hidden = true;
   status('Las respuestas registradas están en el historial.');
   controls();
-};
+}
+$('leave').onclick = leavePractice;
 $('stop').onclick = () => {
   resumeListening = false;
   cancel();

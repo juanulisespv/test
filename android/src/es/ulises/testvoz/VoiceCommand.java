@@ -14,10 +14,11 @@ final class VoiceCommand {
     static String parse(String transcript) {
         String words = Normalizer.normalize(transcript.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
             .replaceAll("\\p{M}+", "").replaceAll("[^a-z]+", " ").trim()
-            .replaceFirst("^por favor ", "").replaceFirst(" por favor$", "");
-        if (words.matches("para el test|termina el test|deten el test")) return STOP;
-        if (words.matches("repite|repetir|repitela|repiteme|repitemelo|repitemela|otra vez|repite la pregunta|repiteme la pregunta")) return REPEAT;
-        words = words.replaceFirst("^(?:(?:mi respuesta es|respuesta|opcion|es) )?(?:la )?", "");
+            .replaceFirst("^(?:(?:por favor|vale|pues|bueno|a ver) )+", "")
+            .replaceFirst("(?: (?:por favor|gracias|creo))+$|^(?:por favor|gracias|creo)$", "");
+        if (words.matches("(?:(?:puedes|podrias|quiero) )?(?:para|parar|deten|detener|termina|terminar|sal del|salir del)(?: el)? (?:test|repaso)")) return STOP;
+        if (words.matches("(?:(?:(?:me|me la|la) )?(?:puedes|podrias)|quiero|quiero que)? ?(?:(?:repite|repetir|repitas|repiteme|vuelve a leer|volver a leer|vuelvas a leer|lee)(?: (?:la|esta|esa) pregunta)?|repitela|repetirla|repitemela|repitemelo|otra vez)(?: (?:otra vez|de nuevo))?")) return REPEAT;
+        words = words.replaceFirst("^(?:(?:creo|pienso|diria) que )?(?:(?:mi respuesta|la respuesta|la correcta) (?:es|seria) |(?:me quedo con|elijo|escojo|selecciono|marco|pon|marca|digo|voy con|es|seria|respuesta) )?(?:la )?(?:(?:opcion|letra) )?", "");
         Matcher phonetic = PHONETIC.matcher(words);
         if (phonetic.matches()) {
             String name = phonetic.group(1);

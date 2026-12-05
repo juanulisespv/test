@@ -129,7 +129,7 @@ public final class MainActivity extends Activity {
         exercise.addView(repeat);
         exercise.addView(listen);
         exercise.addView(button("Detener test", () -> { if (service != null) service.stopPractice(); }));
-        exercise.addView(label("Di «A de Asturias», «B de Barcelona», «C de casa», «D de dedo», «repítemelo» o «detén el test».", 15));
+        exercise.addView(label("Puedes decir «creo que es la B», «B de Barcelona», «¿puedes repetir la pregunta?» o «detén el test».", 15));
         render();
     }
 
