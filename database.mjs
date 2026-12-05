@@ -4,6 +4,24 @@ import { fileURLToPath } from 'node:url';
 
 const storage = new URL('./data/', import.meta.url);
 
+export const mixSchema = `
+  CREATE TABLE IF NOT EXISTS mix_attempts (
+    attempt_id INTEGER PRIMARY KEY REFERENCES attempts(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL CHECK (mode IN ('mix', 'mix-review'))
+  );
+  CREATE TABLE IF NOT EXISTS mix_queue (
+    subject TEXT NOT NULL, mode TEXT NOT NULL,
+    question_id INTEGER NOT NULL REFERENCES questions(id) ON DELETE CASCADE, ordinal INTEGER NOT NULL,
+    PRIMARY KEY (subject, mode, question_id)
+  );
+  CREATE INDEX IF NOT EXISTS mix_queue_order ON mix_queue (subject, mode, ordinal);
+  CREATE TABLE IF NOT EXISTS mix_presented (
+    attempt_id INTEGER NOT NULL, position INTEGER NOT NULL,
+    PRIMARY KEY (attempt_id, position),
+    FOREIGN KEY (attempt_id, position) REFERENCES answers(attempt_id, position) ON DELETE CASCADE
+  );
+`;
+
 export const schema = `
   CREATE TABLE IF NOT EXISTS banks (
     id INTEGER PRIMARY KEY, filename TEXT NOT NULL, raw TEXT NOT NULL, digest TEXT NOT NULL UNIQUE
@@ -23,6 +41,7 @@ export const schema = `
     question_id INTEGER NOT NULL REFERENCES questions(id), selected TEXT, answered TEXT,
     PRIMARY KEY (attempt_id, position)
   );
+  ${mixSchema}
 `;
 
 export async function openDatabase({ hosted = false } = {}) {

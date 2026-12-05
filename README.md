@@ -47,6 +47,10 @@ SQLite guarda el archivo UTF-8 original y los campos literales. Se valida el ban
 
 Resultados muestra los aciertos, los fallos y la última respuesta de cada pregunta que hayas contestado. La materia y el tema elegidos en Práctica también filtran esta tabla. El botón **Repasar falladas** empieza por las preguntas con más fallos acumulados y, en caso de empate, prioriza el fallo más reciente. Los ejercicios de repaso se guardan en el mismo historial.
 
+## Mix y Mix repaso
+
+Selecciona IA o Filosofía. **Mix** baraja todas las preguntas de esa materia al crear su cola y manda cada pregunta al final en cuanto se presenta. Los fallos de Mix se incorporan a una cola separada. **Mix repaso** recorre esa cola y solo rota la pregunta tras confirmar una respuesta. Al completar una vuelta se guarda el intento y comienza otra. Al salir puedes retomar la cola desde el navegador o Android.
+
 ## Datos persistentes
 
 - `data/test.sqlite` contiene bancos, preguntas, temas, intentos y respuestas. Se guardan las respuestas a medida que se corrigen. El historial incluye intentos incompletos y las estadísticas acumulan todas las respuestas registradas, incluidos los repasos.

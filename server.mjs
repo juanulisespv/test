@@ -193,10 +193,23 @@ const reviewOrder = 's.misses DESC, s.lastMiss DESC, q.id';
 function startAttempt({ topic, subject, mode = 'all' }) {
   subject = readSubject(subject);
   if (topic !== null && typeof topic !== 'string') throw new HttpError(400, 'Tema no válido.');
-  if (mode !== 'all' && mode !== 'review') throw new HttpError(400, 'Modo de práctica no válido.');
-  const review = mode === 'review';
+  if (!['all', 'review', 'mix', 'mix-review'].includes(mode)) throw new HttpError(400, 'Modo de práctica no válido.');
+  const mix = mode === 'mix' || mode === 'mix-review';
+  if (mix && !subject) throw new HttpError(400, 'Elige IA o Filosofía para empezar un Mix.');
   return useDb(async db => {
-    const questions = await db.all(review ? `
+    if (mode === 'mix') {
+      await db.execute(`INSERT INTO mix_queue (subject, mode, question_id, ordinal)
+        SELECT q.subject, 'mix', q.id,
+          COALESCE((SELECT MAX(ordinal) FROM mix_queue WHERE subject = ? AND mode = 'mix'), 0)
+          + ROW_NUMBER() OVER (ORDER BY random())
+        FROM questions q WHERE q.subject = ?
+          AND NOT EXISTS (SELECT 1 FROM mix_queue m WHERE m.subject = q.subject AND m.mode = 'mix' AND m.question_id = q.id)`,
+      [subject, subject]);
+    }
+    const questions = mix ? await db.all(`
+      SELECT q.id, q.stem, q.options FROM mix_queue m JOIN questions q ON q.id = m.question_id
+      WHERE m.subject = ? AND m.mode = ? ORDER BY m.ordinal, q.id
+    `, [subject, mode]) : await db.all(mode === 'review' ? `
       ${questionScores}
       SELECT q.id, q.stem, q.options FROM questions q JOIN scores s ON s.question_id = q.id
       WHERE s.misses > 0 AND ${questionFilters} ORDER BY ${reviewOrder}
@@ -205,14 +218,43 @@ function startAttempt({ topic, subject, mode = 'all' }) {
       WHERE ${questionFilters} ORDER BY q.id
     `, [topic, topic, subject, subject]);
     if (!questions.length) {
-      throw new HttpError(400, review
-        ? 'Todavía no hay preguntas falladas para la selección.'
-        : 'No hay preguntas para el tema seleccionado.');
+      const emptyMessage = mode === 'mix-review' ? 'Todavía no hay preguntas falladas en Mix para esta materia.'
+        : mode === 'review' ? 'Todavía no hay preguntas falladas para la selección.'
+          : 'No hay preguntas para la selección.';
+      throw new HttpError(400, emptyMessage);
     }
-    const { lastInsertRowid: id } = await db.execute('INSERT INTO attempts (topic, started, subject) VALUES (?, ?, ?)', [topic, new Date().toISOString(), subject]);
+    const { lastInsertRowid: id } = await db.execute('INSERT INTO attempts (topic, started, subject) VALUES (?, ?, ?)',
+      [mix ? null : topic, new Date().toISOString(), subject]);
+    if (mix) await db.execute('INSERT INTO mix_attempts (attempt_id, mode) VALUES (?, ?)', [id, mode]);
     await db.execute(`INSERT INTO answers (attempt_id, position, question_id)
       SELECT ?, CAST(key AS INTEGER), value FROM json_each(?)`, [id, JSON.stringify(questions.map(q => q.id))]);
-    return { id, questions: questions.map(question => ({ ...question, options: JSON.parse(question.options) })) };
+    return { id, mode, questions: questions.map(question => ({ ...question, options: JSON.parse(question.options) })) };
+  }, true);
+}
+
+function rotateMix(db, { subject, mode, questionId }) {
+  return db.execute(`UPDATE mix_queue SET ordinal =
+    (SELECT MAX(ordinal) + 1 FROM mix_queue WHERE subject = ? AND mode = ?)
+    WHERE subject = ? AND mode = ? AND question_id = ?`, [subject, mode, subject, mode, questionId]);
+}
+
+async function presentMix(db, attempt, position, entry) {
+  if (entry.mode !== 'mix') return;
+  const seen = await db.execute('INSERT OR IGNORE INTO mix_presented (attempt_id, position) VALUES (?, ?)', [attempt, position]);
+  if (seen.changes) await rotateMix(db, entry);
+}
+
+function presentQuestion({ attempt, position }) {
+  if (!Number.isSafeInteger(attempt) || !Number.isSafeInteger(position)) throw new HttpError(400, 'Pregunta no válida.');
+  return useDb(async db => {
+    const [entry] = await db.all(`
+      SELECT a.question_id AS questionId, t.subject, m.mode FROM answers a
+      JOIN attempts t ON t.id = a.attempt_id JOIN mix_attempts m ON m.attempt_id = t.id
+      WHERE a.attempt_id = ? AND a.position = ?
+    `, [attempt, position]);
+    if (!entry || entry.mode !== 'mix') throw new HttpError(404, 'Pregunta de Mix no encontrada.');
+    await presentMix(db, attempt, position, entry);
+    return { presented: true };
   }, true);
 }
 
@@ -222,13 +264,25 @@ function recordAnswer({ attempt, position, selected }) {
   }
   return useDb(async db => {
     const [entry] = await db.all(`
-      SELECT a.selected, q.options, q.key, q.solution FROM answers a
-      JOIN questions q ON q.id = a.question_id WHERE a.attempt_id = ? AND a.position = ?
+      SELECT a.selected, q.options, q.key, q.solution, a.question_id AS questionId, t.subject, m.mode
+      FROM answers a JOIN questions q ON q.id = a.question_id JOIN attempts t ON t.id = a.attempt_id
+      LEFT JOIN mix_attempts m ON m.attempt_id = t.id WHERE a.attempt_id = ? AND a.position = ?
     `, [attempt, position]);
     if (!entry) throw new HttpError(404, 'Pregunta del intento no encontrada.');
     if (entry.selected !== null && entry.selected !== selected) throw new HttpError(409, 'Esta pregunta ya está corregida.');
     if (!JSON.parse(entry.options).some(option => option.key === selected)) throw new HttpError(400, 'La opción no existe.');
     if (entry.selected === null) {
+      if (entry.mode === 'mix') {
+        await presentMix(db, attempt, position, entry);
+        if (selected !== entry.key) {
+          await db.execute(`INSERT OR IGNORE INTO mix_queue (subject, mode, question_id, ordinal)
+            VALUES (?, 'mix-review', ?, COALESCE((SELECT MAX(ordinal) FROM mix_queue
+               WHERE subject = ? AND mode = 'mix-review'), 0) + 1)`,
+          [entry.subject, entry.questionId, entry.subject]);
+        }
+      } else if (entry.mode === 'mix-review') {
+        await rotateMix(db, entry);
+      }
       const now = new Date().toISOString();
       await db.execute('UPDATE answers SET selected = ?, answered = ? WHERE attempt_id = ? AND position = ?', [selected, now, attempt, position]);
       await db.execute(`UPDATE attempts SET finished = ? WHERE id = ? AND finished IS NULL
@@ -247,9 +301,10 @@ function summary() {
       ORDER BY q.subject, CAST(q.topic AS INTEGER), q.topic
     `);
     const history = await db.all(`
-      SELECT t.id, t.subject, t.topic, t.started, t.finished, COUNT(*) AS total,
+      SELECT t.id, t.subject, t.topic, t.started, t.finished, m.mode, COUNT(*) AS total,
         COUNT(a.selected) AS answered, SUM(CASE WHEN a.selected = q.key THEN 1 ELSE 0 END) AS correct
       FROM attempts t JOIN answers a ON a.attempt_id = t.id JOIN questions q ON q.id = a.question_id
+      LEFT JOIN mix_attempts m ON m.attempt_id = t.id
       GROUP BY t.id ORDER BY t.id DESC
     `);
     const scores = await db.all(`
@@ -258,7 +313,9 @@ function summary() {
       FROM scores s JOIN questions q ON q.id = s.question_id
       ORDER BY ${reviewOrder}
     `);
-    return { topics, history, scores };
+    const mixReview = await db.all(`SELECT subject, COUNT(*) AS questions FROM mix_queue
+      WHERE mode = 'mix-review' GROUP BY subject`);
+    return { topics, history, scores, mixReview };
   });
 }
 
@@ -298,6 +355,7 @@ export default async function handleRequest(req, res) {
     const body = await readJson(req);
     if (path === '/api/import') return json(res, await importBank(body));
     if (path === '/api/attempt') return json(res, await startAttempt(body), 201);
+    if (path === '/api/present') return json(res, await presentQuestion(body));
     if (path === '/api/answer') return json(res, await recordAnswer(body));
     if (path === '/api/speech') {
       if (!Number.isSafeInteger(body.id) || !voices.includes(body.voice)) throw new HttpError(400, 'Pregunta o voz no válidas.');

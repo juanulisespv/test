@@ -19,6 +19,11 @@ let requestingScreenLock = false;
 let summaryVersion = 0;
 let availableTopics = [];
 let questionScores = [];
+let mixReviewCounts = new Map();
+let round = 0;
+let registeredPosition = -1;
+const isMixMode = mode => mode === 'mix' || mode === 'mix-review';
+const modeName = mode => mode === 'mix-review' ? 'Mix repaso' : 'Mix';
 const subjectName = subject => ({ ia: 'IA', filo: 'Filosofía' }[subject] ?? 'Sin materia');
 const topicName = topic => /^([1-9]|1[0-2])$/.test(topic) ? 'Tema ' + topic : topic;
 
@@ -45,6 +50,11 @@ function controls() {
   const misses = filteredScores().filter(score => score.misses > 0).length;
   $('review').disabled = starting || saving || hasQuestion || !misses;
   $('review').textContent = misses ? `Repasar falladas (${misses})` : 'Repasar falladas';
+  const reviewCount = mixReviewCounts.get(subject) ?? 0;
+  $('mix').disabled = starting || saving || hasQuestion || !subject
+    || !availableTopics.some(topic => topic.subject === subject);
+  $('mix-review').disabled = starting || saving || hasQuestion || !reviewCount;
+  $('mix-review').textContent = reviewCount ? `Mix repaso (${reviewCount})` : 'Mix repaso';
   $('subject').disabled = starting || hasQuestion;
   $('topic').disabled = starting || hasQuestion;
   $('import').querySelector('button').disabled = starting || hasQuestion || $('file').disabled;
@@ -53,7 +63,7 @@ function controls() {
   $('stop').disabled = !cancelMedia;
   $('next').disabled = !hasQuestion || !feedback;
   $('leave').hidden = !hasQuestion;
-  $('leave').disabled = saving;
+  $('leave').disabled = saving || starting;
   for (const button of $('options').children) {
     button.disabled = saving || Boolean(feedback) || Boolean(pendingAnswer && pendingAnswer !== button.dataset.key);
   }
@@ -166,6 +176,20 @@ async function readQuestion() {
   const token = epoch;
   const voice = $('voice').value;
   status('Preparando la lectura…');
+  if (attempt.mode === 'mix' && registeredPosition !== position) {
+    const currentPosition = position;
+    const controller = new AbortController();
+    cancelMedia = () => controller.abort();
+    controls();
+    try {
+      await request('present', { attempt: attempt.id, position }, controller.signal);
+      if (!mediaFinished(token)) return;
+      registeredPosition = currentPosition;
+    } catch (error) {
+      if (mediaFinished(token)) status('No se pudo actualizar la cola. Pulsa Leer de nuevo o responde en pantalla.');
+      return;
+    }
+  }
   if (voice === 'local') {
     browserSpeech([question.stem, ...question.options.map(optionLabel)].join('\n\n'),
       afterReading, () => status('La voz del navegador no está disponible. Puedes responder en pantalla.'));
@@ -325,14 +349,19 @@ function listen({ automatic = false, rapidEnds = 0, failures = 0 } = {}) {
   }
 }
 
+function showProgress(answered = false) {
+  const title = isMixMode(attempt.mode) ? `${modeName(attempt.mode)} · Vuelta ${round} · ` : '';
+  $('count').textContent = `${title}Pregunta ${position + 1} de ${attempt.questions.length} · ${correct} aciertos`;
+  $('progress').value = position + Number(answered);
+}
+
 function showQuestion() {
   const question = attempt.questions[position];
   feedback = undefined;
   pendingAnswer = undefined;
   $('exercise').hidden = false;
-  $('count').textContent = `Pregunta ${position + 1} de ${attempt.questions.length} · ${correct} aciertos`;
   $('progress').max = attempt.questions.length;
-  $('progress').value = position;
+  showProgress();
   $('question').textContent = question.stem;
   $('feedback').textContent = '';
   $('options').replaceChildren(...question.options.map(option => {
@@ -343,7 +372,7 @@ function showQuestion() {
     button.onclick = () => answer(option.key);
     return button;
   }));
-  $('next').textContent = position === attempt.questions.length - 1 ? 'Ver resultado' : 'Siguiente';
+  $('next').textContent = position === attempt.questions.length - 1 && !isMixMode(attempt.mode) ? 'Ver resultado' : 'Siguiente';
   controls();
   readQuestion();
 }
@@ -360,8 +389,7 @@ async function answer(selected, { spoken = false } = {}) {
     const response = await request('answer', { attempt: attempt.id, position, selected }, signal);
     feedback = await response.json();
     if (feedback.correct) correct += 1;
-    $('progress').value = position + 1;
-    $('count').textContent = `Pregunta ${position + 1} de ${attempt.questions.length} · ${correct} aciertos`;
+    showProgress(true);
     $('feedback').textContent = `${feedback.correct ? 'Correcto.' : 'Incorrecto.'}\n${feedback.solution}`;
     for (const button of $('options').children) button.setAttribute('aria-pressed', String(button.dataset.key === selected));
     status('Puedes repetir la pregunta o avanzar.');
@@ -374,8 +402,8 @@ async function answer(selected, { spoken = false } = {}) {
   }
   if (!feedback) return;
   const verdict = feedback.correct ? 'Correcto.' : 'Incorrecto.';
-  if (spoken) {
-    status(position === attempt.questions.length - 1
+  if (spoken || isMixMode(attempt.mode)) {
+    status(position === attempt.questions.length - 1 && !isMixMode(attempt.mode)
       ? 'Respuesta corregida. Mostrando el resultado…'
       : 'Respuesta corregida. Pasando a la siguiente pregunta…');
     browserSpeech(verdict, () => advanceAfterFeedback(1200), () => advanceAfterFeedback(2400));
@@ -403,8 +431,18 @@ function next() {
     showQuestion();
     return;
   }
-  const total = attempt.questions.length;
+  const { mode, questions } = attempt;
   attempt = undefined;
+  if (isMixMode(mode)) {
+    feedback = undefined;
+    $('options').replaceChildren();
+    $('feedback').textContent = '';
+    $('count').textContent = `Vuelta ${round} completada · ${correct} de ${questions.length} aciertos`;
+    status('Preparando la siguiente vuelta…');
+    startPractice(mode, true);
+    return;
+  }
+  const total = questions.length;
   feedback = undefined;
   resumeListening = false;
   updateScreenLock();
@@ -484,10 +522,11 @@ $('misses-only').onchange = renderScores;
 async function refreshSummary() {
   const version = ++summaryVersion;
   try {
-    const { topics, history, scores = [] } = await (await request('summary')).json();
+    const { topics, history, scores = [], mixReview = [] } = await (await request('summary')).json();
     if (version !== summaryVersion) return;
     availableTopics = topics;
     questionScores = scores;
+    mixReviewCounts = new Map(mixReview.map(item => [item.subject, item.questions]));
     updateTopics();
     renderScores();
     const answered = topics.reduce((sum, topic) => sum + topic.answered, 0);
@@ -499,7 +538,7 @@ async function refreshSummary() {
     $('history').replaceChildren(...history.map(item => row([
       new Date(item.started).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' }),
       item.subject ? subjectName(item.subject) : 'Todas las materias',
-      item.topic ? topicName(item.topic) : 'Todos los temas', item.finished ? 'Completo' : 'Incompleto',
+      item.mode ? modeName(item.mode) : item.topic ? topicName(item.topic) : 'Todos los temas', item.finished ? 'Completo' : 'Incompleto',
       `${item.answered}/${item.total}`, item.correct,
     ])));
     $('results-status').textContent = history.length ? '' : 'Aún no hay tests en el historial.';
@@ -532,15 +571,19 @@ $('import').onsubmit = async event => {
   }
 };
 
-async function startPractice(mode) {
+async function startPractice(mode, continuing = false) {
+  if (starting) return;
+  if (!continuing) round = 0;
   starting = true;
   controls();
   try {
     const response = await request('attempt', {
-      topic: $('topic').value || null, subject: $('subject').value || null, mode,
-    });
+      topic: isMixMode(mode) ? null : $('topic').value || null, subject: $('subject').value || null, mode,
+    }, AbortSignal.timeout(20000));
     attempt = await response.json();
     position = 0;
+    registeredPosition = -1;
+    round += 1;
     correct = 0;
     resumeListening = false;
     updateScreenLock();
@@ -548,6 +591,7 @@ async function startPractice(mode) {
     refreshSummary();
   } catch (error) {
     status(error.message);
+    updateScreenLock();
   } finally {
     starting = false;
     controls();
@@ -555,6 +599,8 @@ async function startPractice(mode) {
 }
 $('start').onclick = () => startPractice('all');
 $('review').onclick = () => startPractice('review');
+$('mix').onclick = () => startPractice('mix');
+$('mix-review').onclick = () => startPractice('mix-review');
 $('repeat').onclick = readQuestion;
 $('listen').onclick = () => listen({ automatic: $('auto').checked });
 $('keep-awake').disabled = !navigator.wakeLock;

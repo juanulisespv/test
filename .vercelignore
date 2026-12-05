@@ -4,3 +4,4 @@ cache/
 .env.*
 node_modules/
 vercel-static/
+android/

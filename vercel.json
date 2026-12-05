@@ -11,6 +11,6 @@
   },
   "rewrites": [
     { "source": "/", "destination": "/api/quiz" },
-    { "source": "/api/:operation(summary|import|attempt|answer|speech)", "destination": "/api/quiz?operation=:operation" }
+    { "source": "/api/:operation(summary|import|attempt|present|answer|speech)", "destination": "/api/quiz?operation=:operation" }
   ]
 }
