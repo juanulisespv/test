@@ -10,8 +10,6 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
-import android.media.AudioDeviceInfo;
-import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Binder;
 import android.os.Build;
@@ -46,9 +44,6 @@ public final class PracticeService extends Service {
     private final IBinder binder = new LocalBinder();
     private Runnable observer;
     private PowerManager.WakeLock wakeLock;
-    private AudioManager audioManager;
-    private boolean routed;
-    private int previousAudioMode;
     private VoiceApi api;
     private Future<?> pending;
     private File playingFile;
@@ -75,7 +70,6 @@ public final class PracticeService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
-        audioManager = getSystemService(AudioManager.class);
         NotificationChannel channel = new NotificationChannel(CHANNEL, "Test en curso", NotificationManager.IMPORTANCE_LOW);
         channel.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
@@ -259,8 +253,7 @@ public final class PracticeService extends Service {
             player.setOnCompletionListener(media -> {
                 if (token != generation) return;
                 releasePlayer();
-                report("Preparado para escuchar.");
-                sayFeedback("Puedes contestar ahora.", () -> scheduleListen(150));
+                scheduleListen(400);
             });
             player.setOnErrorListener((media, what, extra) -> {
                 if (token == generation) audioFailed();
@@ -308,7 +301,6 @@ public final class PracticeService extends Service {
         }
         int token = ++generation;
         long startedAt = SystemClock.elapsedRealtime();
-        if (!routed) routeHeadset();
         try {
             if (recognizer == null) {
                 recognizer = SpeechRecognizer.createSpeechRecognizer(this);
@@ -385,7 +377,7 @@ public final class PracticeService extends Service {
             return;
         }
         if (resetRecognizer) destroyRecognizer();
-        // Normal platform callbacks end this utterance. Keep the recognizer and Bluetooth route.
+        // Normal platform callbacks end this utterance. Keep the recognizer.
         main.postDelayed(() -> {
             if (active && generation == current) startListening(errors);
         }, errors == 0 ? 350 : errors * 900L);
@@ -400,49 +392,6 @@ public final class PracticeService extends Service {
         if (recognizer == null) return;
         recognizer.destroy();
         recognizer = null;
-    }
-
-    private void routeHeadset() {
-        if (Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
-            != PackageManager.PERMISSION_GRANTED) return;
-        for (AudioDeviceInfo device : communicationDevices()) {
-            int type = device.getType();
-            if (type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO && type != AudioDeviceInfo.TYPE_BLE_HEADSET) continue;
-            try {
-                previousAudioMode = audioManager.getMode();
-                audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                routed = audioManager.setCommunicationDevice(device);
-            } catch (RuntimeException ignored) {
-                // Android can still use its default input if explicit routing is unavailable.
-            } finally {
-                if (!routed) restoreAudioMode();
-            }
-            return;
-        }
-    }
-
-    private java.util.List<AudioDeviceInfo> communicationDevices() {
-        try {
-            return audioManager.getAvailableCommunicationDevices();
-        } catch (RuntimeException ignored) {
-            return java.util.Collections.emptyList();
-        }
-    }
-
-    private void restoreAudioMode() {
-        try { audioManager.setMode(previousAudioMode); } catch (RuntimeException ignored) {}
-    }
-
-    private void clearHeadsetRoute() {
-        if (!routed || Build.VERSION.SDK_INT < 31) return;
-        routed = false;
-        try {
-            audioManager.clearCommunicationDevice();
-        } catch (RuntimeException ignored) {
-            // The headset may have been disconnected.
-        } finally {
-            restoreAudioMode();
-        }
     }
 
     private boolean validChoice(String choice) {
@@ -563,7 +512,6 @@ public final class PracticeService extends Service {
         }
         clearRecognitionTimeout();
         destroyRecognizer();
-        clearHeadsetRoute();
         releasePlayer();
         utteranceId = null;
         afterFeedback = null;

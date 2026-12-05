@@ -228,16 +228,11 @@ async function readQuestion() {
 function afterReading() {
   status(feedback ? 'Di «repítemelo» para volver a escuchar o «siguiente» para avanzar.' : 'Responde con la letra de una opción.');
   if (!$('auto').checked || !Recognition) return;
-  const openMicrophone = () => {
-    if (!$('auto').checked) return;
-    if (document.hidden) resumeListening = true;
-    else {
-      status('Activando el micrófono…');
-      queueMicrophone(400, { automatic: true });
-    }
-  };
-  if (feedback || document.hidden) openMicrophone();
-  else browserSpeech('Puedes contestar ahora.', openMicrophone, openMicrophone);
+  if (document.hidden) resumeListening = true;
+  else {
+    status('Activando el micrófono…');
+    queueMicrophone(400, { automatic: true });
+  }
 }
 
 const letterNames = { a: 'A', b: 'B', be: 'B', ve: 'B', c: 'C', ce: 'C', d: 'D', de: 'D' };

@@ -4,7 +4,7 @@ Versión de prueba instalable para Android 8 o posterior. El APK se firma con un
 
 1. Copia `build/test-por-voz.apk` al teléfono y ábrelo desde Archivos para instalarlo.
 2. Conecta los cascos Bluetooth. Abre Test por voz y usa las credenciales de la web. El APK no contiene la contraseña ni la guarda de forma permanente.
-3. Pulsa **Comenzar test** y concede acceso al micrófono. En Android 12 o superior permite **Dispositivos cercanos** para que la app pueda intentar seleccionar el micrófono Bluetooth. Permite notificaciones si quieres usar el botón **Detener test** desde la notificación.
+3. Pulsa **Comenzar test** y concede acceso al micrófono. Android y su servicio de reconocimiento seleccionan el dispositivo de entrada. Permite notificaciones si quieres usar el botón **Detener test** desde la notificación.
 4. Espera a que se lea la primera pregunta y bloquea la pantalla. Cuando termine la lectura, puedes decir «B de Barcelona», «C de casa» o «repítemelo». Android lee «Correcto» o «Incorrecto» con su sintetizador local y la app pasa a la siguiente.
 5. Para terminar, di «detén el test» o usa la notificación o el botón de la app. Cada respuesta confirmada se guarda en el historial web.
 
