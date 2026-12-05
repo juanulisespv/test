@@ -56,8 +56,8 @@ Los bancos de `../Tests_ia` y `../Tests_filo` se cargan con `node server.mjs --i
 ## Despliegue privado en Vercel
 
 1. Importa `juanulisespv/test` en Vercel, selecciona la rama `vercel` y mantén la raíz del proyecto. La configuración de Node.js, las rutas y los límites de ejecución están en el repositorio.
-2. Conecta una base Turso vacía y un almacén Vercel Blob **privado**. Configura `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` y `BLOB_READ_WRITE_TOKEN` para el despliegue. Añade `OPENAI_API_KEY` y un `APP_PASSWORD` aleatorio de al menos 20 caracteres. El usuario para el acceso web es `estudio`.
+2. Conecta una base Turso vacía y un almacén Vercel Blob **privado**. Configura `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` y `BLOB_READ_WRITE_TOKEN` para el despliegue. Añade `OPENAI_API_KEY` y un `APP_PASSWORD` aleatorio de al menos 20 caracteres. El usuario para el acceso web se configura con `APP_USERNAME` y por defecto es `estudio`.
 3. Desde el Mac, carga las credenciales de almacenamiento en un archivo local ignorado, por ejemplo `.env.vercel`. Tras `npm ci`, ejecuta `node --env-file=.env.vercel migrate-vercel.mjs`. Esto copia los bancos, preguntas, intentos y respuestas con sus identificadores originales y, si hay credenciales de Blob, los MP3 existentes. La migración de la base se puede repetir con la misma copia local. Si la base remota ya contiene otra copia o datos propios, el comando se detiene.
-4. Abre la URL HTTPS de Vercel, accede con el usuario `estudio` y comprueba el historial, la lectura y el micrófono desde el móvil.
+4. Abre la URL HTTPS de Vercel, accede con el usuario configurado y comprueba el historial, la lectura y el micrófono desde el móvil.
 
 Los secretos se configuran en Vercel y en archivos locales ignorados. La base local y la caché se excluyen del despliegue. En la nube, el acceso a la aplicación y sus API requiere autenticación y los MP3 se sirven desde Blob privado. Para la ejecución local todavía basta con `node server.mjs`.
