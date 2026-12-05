@@ -74,11 +74,30 @@ function browserSpeech(text, finished, failed) {
   const line = new SpeechSynthesisUtterance(text);
   line.lang = 'es-ES';
   line.rate = Number($('rate').value);
-  cancelMedia = () => synth.cancel();
-  line.onend = () => { if (mediaFinished(token)) finished(); };
-  line.onerror = () => { if (mediaFinished(token)) failed(); };
+  let timeout;
+  const finish = callback => {
+    clearTimeout(timeout);
+    if (mediaFinished(token)) callback();
+  };
+  const recover = () => finish(() => {
+    synth.cancel();
+    failed();
+  });
+  const readingTimeout = Math.max(10000, text.length * 150 / line.rate);
+  cancelMedia = () => {
+    clearTimeout(timeout);
+    synth.cancel();
+  };
+  line.onstart = () => {
+    if (token !== epoch || !cancelMedia) return;
+    clearTimeout(timeout);
+    timeout = setTimeout(recover, readingTimeout);
+  };
+  line.onend = () => finish(finished);
+  line.onerror = () => finish(failed);
+  timeout = setTimeout(recover, 3500);
   controls();
-  synth.speak(line);
+  try { synth.speak(line); } catch { recover(); }
 }
 
 function optionLabel({ key, text }) {
@@ -148,33 +167,53 @@ function listen() {
   cancel();
   const token = epoch;
   const recognition = new Recognition();
-  let transcript = '';
-  let error;
+  let timeout;
   recognition.lang = 'es-ES';
-  recognition.onresult = event => { transcript = event.results[event.resultIndex][0].transcript; };
-  recognition.onerror = event => { error = event.error; };
-  recognition.onend = () => {
+  recognition.continuous = false;
+  recognition.interimResults = false;
+
+  const stop = () => {
+    clearTimeout(timeout);
+    try { recognition.abort(); } catch { /* Already stopped. */ }
+  };
+  const finish = (abort, callback) => {
+    clearTimeout(timeout);
     if (!mediaFinished(token)) return;
-    if (error === 'not-allowed' || error === 'service-not-allowed') {
+    if (abort) stop();
+    callback();
+  };
+  const noResponse = () => status('No se registró una respuesta. Pulsa Usar micrófono o elige una opción.');
+  recognition.onresult = event => {
+    const result = event.results[event.resultIndex];
+    if (result.isFinal === false) return;
+    const transcript = result[0].transcript;
+    const command = interpret(transcript, Boolean(feedback));
+    finish(true, () => {
+      if (command === 'repeat') readQuestion();
+      else if (command === 'next') next();
+      else if (!feedback && attempt.questions[position].options.some(option => option.key === command)) answer(command);
+      else status(`He oído «${transcript}». Pulsa Usar micrófono para intentarlo otra vez o usa los botones.`);
+    });
+  };
+  recognition.onerror = event => finish(false, () => {
+    if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
       $('auto').checked = false;
       status('Permite el acceso al micrófono o usa los botones.');
-      return;
+    } else if (event.error === 'no-speech') {
+      noResponse();
+    } else {
+      status('El navegador interrumpió el micrófono. Puedes reintentarlo o usar los botones.');
     }
-    const command = interpret(transcript, Boolean(feedback));
-    if (command === 'repeat') readQuestion();
-    else if (command === 'next') next();
-    else if (!feedback && attempt.questions[position].options.some(option => option.key === command)) answer(command);
-    else status(transcript ? `He oído «${transcript}». Puedes volver a usar el micrófono o pulsar un botón.`
-      : 'No se registró una respuesta. Puedes volver a usar el micrófono o pulsar un botón.');
-  };
-  cancelMedia = () => { try { recognition.abort(); } catch { /* Already stopped. */ } };
+  });
+  recognition.onend = () => finish(false, noResponse);
+  cancelMedia = stop;
+  timeout = setTimeout(() => finish(true, noResponse), 15000);
   controls();
+  status(feedback ? 'Escuchando… Di «sí» para repetir o «no» para avanzar.' : 'Escuchando… Di la letra de una opción o «repite».');
   try {
     recognition.start();
-    status(feedback ? 'Escuchando… Di «sí» para repetir o «no» para avanzar.' : 'Escuchando… Di la letra de una opción o «repite».');
   } catch {
-    mediaFinished(token);
-    status('No se pudo iniciar el micrófono. Puedes usar los botones.');
+    finish(false, () => status('No se pudo iniciar el micrófono. Puedes usar los botones.'));
   }
 }
 
@@ -207,8 +246,10 @@ async function answer(selected) {
   pendingAnswer = selected;
   saving = true;
   controls();
+  status(`Registrando la respuesta ${selected}…`);
   try {
-    const response = await request('answer', { attempt: attempt.id, position, selected });
+    const signal = AbortSignal.timeout(15000);
+    const response = await request('answer', { attempt: attempt.id, position, selected }, signal);
     feedback = await response.json();
     if (feedback.correct) correct += 1;
     $('progress').value = position + 1;
@@ -224,6 +265,7 @@ async function answer(selected) {
     controls();
   }
   if (feedback && $('auto').checked && Recognition) {
+    status('Respuesta corregida. Di «sí» para repetir o «no» para avanzar cuando se active el micrófono. También puedes usar los botones.');
     browserSpeech(`${feedback.correct ? 'Correcto.' : 'Incorrecto.'} ¿Quieres repetir la pregunta?`, afterReading,
       () => status('Puedes repetir la pregunta o avanzar con los botones.'));
   }
