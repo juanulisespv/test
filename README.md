@@ -43,6 +43,10 @@ JSON para mezclar temas o usar enunciados y soluciones multilínea. El tema del 
 
 SQLite guarda el archivo UTF-8 original y los campos literales. Se valida el banco completo antes de guardarlo. La corrección compara la opción elegida con la clave importada y muestra la solución original. OpenAI recibe el enunciado y las opciones para sintetizar el audio, y la pronunciación puede variar. El texto y la corrección proceden de SQLite.
 
+## Repasar preguntas falladas
+
+Resultados muestra los aciertos, los fallos y la última respuesta de cada pregunta que hayas contestado. La materia y el tema elegidos en Práctica también filtran esta tabla. El botón **Repasar falladas** empieza por las preguntas con más fallos acumulados y, en caso de empate, prioriza el fallo más reciente. Los ejercicios de repaso se guardan en el mismo historial.
+
 ## Datos persistentes
 
 - `data/test.sqlite` contiene bancos, preguntas, temas, intentos y respuestas. Se guardan las respuestas a medida que se corrigen. El historial incluye intentos incompletos y las estadísticas acumulan todas las respuestas registradas, incluidos los repasos.

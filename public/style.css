@@ -35,3 +35,7 @@ table { width: 100%; border-collapse: collapse; }
 td, th { text-align: left; padding: .55rem; border-bottom: 1px solid #cee1dc; }
 pre { padding: .8rem; background: #e9f1ef; border-radius: .55rem; }
 [role=status]:empty { display: none; }
+
+.score-table th:first-child { width: 58%; }
+.score-table td:first-child { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 13rem; }
+.score-table small { display: block; color: #3e595b; }

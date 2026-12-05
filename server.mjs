@@ -174,19 +174,44 @@ function importBank({ raw, filename, topic, subject }) {
   }, true);
 }
 
-function startAttempt({ topic, subject }) {
+const questionScores = `
+  WITH ranked AS (
+    SELECT a.question_id, a.answered, a.selected = q.key AS correct,
+      ROW_NUMBER() OVER (PARTITION BY a.question_id ORDER BY a.answered DESC, a.attempt_id DESC) AS recency
+    FROM answers a JOIN questions q ON q.id = a.question_id
+    WHERE a.selected IS NOT NULL
+  ), scores AS (
+    SELECT question_id, SUM(correct) AS hits, SUM(1 - correct) AS misses,
+      MAX(CASE WHEN recency = 1 THEN correct END) AS lastCorrect,
+      MAX(CASE WHEN correct = 0 THEN answered END) AS lastMiss
+    FROM ranked GROUP BY question_id
+  )
+`;
+const questionFilters = '(? IS NULL OR q.topic = ?) AND (? IS NULL OR q.subject = ?)';
+const reviewOrder = 's.misses DESC, s.lastMiss DESC, q.id';
+
+function startAttempt({ topic, subject, mode = 'all' }) {
   subject = readSubject(subject);
   if (topic !== null && typeof topic !== 'string') throw new HttpError(400, 'Tema no válido.');
+  if (mode !== 'all' && mode !== 'review') throw new HttpError(400, 'Modo de práctica no válido.');
+  const review = mode === 'review';
   return useDb(async db => {
-    const questions = await db.all(`
-      SELECT id, stem, options FROM questions
-      WHERE (? IS NULL OR topic = ?) AND (? IS NULL OR subject = ?) ORDER BY id
+    const questions = await db.all(review ? `
+      ${questionScores}
+      SELECT q.id, q.stem, q.options FROM questions q JOIN scores s ON s.question_id = q.id
+      WHERE s.misses > 0 AND ${questionFilters} ORDER BY ${reviewOrder}
+    ` : `
+      SELECT q.id, q.stem, q.options FROM questions q
+      WHERE ${questionFilters} ORDER BY q.id
     `, [topic, topic, subject, subject]);
-    if (!questions.length) throw new HttpError(400, 'No hay preguntas para el tema seleccionado.');
+    if (!questions.length) {
+      throw new HttpError(400, review
+        ? 'Todavía no hay preguntas falladas para la selección.'
+        : 'No hay preguntas para el tema seleccionado.');
+    }
     const { lastInsertRowid: id } = await db.execute('INSERT INTO attempts (topic, started, subject) VALUES (?, ?, ?)', [topic, new Date().toISOString(), subject]);
     await db.execute(`INSERT INTO answers (attempt_id, position, question_id)
-      SELECT ?, ROW_NUMBER() OVER (ORDER BY id) - 1, id FROM questions
-      WHERE (? IS NULL OR topic = ?) AND (? IS NULL OR subject = ?)`, [id, topic, topic, subject, subject]);
+      SELECT ?, CAST(key AS INTEGER), value FROM json_each(?)`, [id, JSON.stringify(questions.map(q => q.id))]);
     return { id, questions: questions.map(question => ({ ...question, options: JSON.parse(question.options) })) };
   }, true);
 }
@@ -227,7 +252,13 @@ function summary() {
       FROM attempts t JOIN answers a ON a.attempt_id = t.id JOIN questions q ON q.id = a.question_id
       GROUP BY t.id ORDER BY t.id DESC
     `);
-    return { topics, history };
+    const scores = await db.all(`
+      ${questionScores}
+      SELECT q.id, q.stem, q.subject, q.topic, s.hits, s.misses, s.lastCorrect
+      FROM scores s JOIN questions q ON q.id = s.question_id
+      ORDER BY ${reviewOrder}
+    `);
+    return { topics, history, scores };
   });
 }
 

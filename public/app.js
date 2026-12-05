@@ -14,6 +14,7 @@ let epoch = 0;
 let cancelMedia;
 let summaryVersion = 0;
 let availableTopics = [];
+let questionScores = [];
 const subjectName = subject => ({ ia: 'IA', filo: 'Filosofía' }[subject] ?? 'Sin materia');
 const topicName = topic => /^([1-9]|1[0-2])$/.test(topic) ? 'Tema ' + topic : topic;
 
@@ -37,6 +38,9 @@ function controls() {
   const subject = $('subject').value;
   $('start').disabled = starting || saving || hasQuestion
     || !availableTopics.some(topic => !subject || topic.subject === subject);
+  const misses = filteredScores().filter(score => score.misses > 0).length;
+  $('review').disabled = starting || saving || hasQuestion || !misses;
+  $('review').textContent = misses ? `Repasar falladas (${misses})` : 'Repasar falladas';
   $('subject').disabled = starting || hasQuestion;
   $('topic').disabled = starting || hasQuestion;
   $('import').querySelector('button').disabled = starting || hasQuestion || $('file').disabled;
@@ -321,6 +325,29 @@ function row(values) {
   return tr;
 }
 
+function filteredScores() {
+  const subject = $('subject').value;
+  const topic = $('topic').value;
+  return questionScores.filter(score => (!subject || score.subject === subject) && (!topic || score.topic === topic));
+}
+
+function renderScores() {
+  const scores = filteredScores();
+  const shown = $('misses-only').checked ? scores.filter(score => score.misses > 0) : scores;
+  $('scores-wrap').hidden = !shown.length;
+  $('scores-empty').hidden = Boolean(shown.length);
+  $('scores-empty').textContent = $('misses-only').checked
+    ? 'No hay preguntas falladas para esta selección.'
+    : 'Todavía no hay respuestas para esta selección.';
+  $('question-scores').replaceChildren(...shown.map(score => {
+    const entry = row([score.stem, score.hits, score.misses, score.lastCorrect ? 'Correcta' : 'Incorrecta']);
+    const context = document.createElement('small');
+    context.textContent = `${subjectName(score.subject)} · ${topicName(score.topic)}`;
+    entry.firstElementChild.append(context);
+    return entry;
+  }));
+}
+
 function updateTopics() {
   const subject = $('subject').value;
   const previous = $('topic').value;
@@ -337,18 +364,27 @@ function updateTopics() {
   if (counts.has(previous)) $('topic').value = previous;
 }
 
+function updateScoreSelection() {
+  renderScores();
+  controls();
+}
+
 $('subject').onchange = () => {
   updateTopics();
-  controls();
+  updateScoreSelection();
 };
+$('topic').onchange = updateScoreSelection;
+$('misses-only').onchange = renderScores;
 
 async function refreshSummary() {
   const version = ++summaryVersion;
   try {
-    const { topics, history } = await (await request('summary')).json();
+    const { topics, history, scores = [] } = await (await request('summary')).json();
     if (version !== summaryVersion) return;
     availableTopics = topics;
+    questionScores = scores;
     updateTopics();
+    renderScores();
     const answered = topics.reduce((sum, topic) => sum + topic.answered, 0);
     const hits = topics.reduce((sum, topic) => sum + topic.correct, 0);
     $('totals').textContent = topics.length
@@ -391,11 +427,13 @@ $('import').onsubmit = async event => {
   }
 };
 
-$('start').onclick = async () => {
+async function startPractice(mode) {
   starting = true;
   controls();
   try {
-    const response = await request('attempt', { topic: $('topic').value || null, subject: $('subject').value || null });
+    const response = await request('attempt', {
+      topic: $('topic').value || null, subject: $('subject').value || null, mode,
+    });
     attempt = await response.json();
     position = 0;
     correct = 0;
@@ -407,7 +445,9 @@ $('start').onclick = async () => {
     starting = false;
     controls();
   }
-};
+}
+$('start').onclick = () => startPractice('all');
+$('review').onclick = () => startPractice('review');
 $('repeat').onclick = readQuestion;
 $('listen').onclick = listen;
 $('next').onclick = next;

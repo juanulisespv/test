@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Test por voz</title>
-  <link rel="stylesheet" href="/style.css">
-  <script src="/app.js?v=3" defer></script>
+  <link rel="stylesheet" href="/style.css?v=4">
+  <script src="/app.js?v=4" defer></script>
 </head>
 <body>
   <main>
@@ -23,6 +23,7 @@
         <label>Materia <select id="subject"><option value="">Todas las materias</option><option value="ia">IA</option><option value="filo">Filosofía</option></select></label>
         <label>Tema <select id="topic"><option value="">Todos los temas</option></select></label>
         <button id="start" class="primary" disabled>Comenzar test</button>
+        <button id="review" disabled>Repasar falladas</button>
       </div>
       <details>
         <summary>Voz y micrófono</summary>
@@ -91,6 +92,16 @@ Respuesta correcta: B. Lisboa</pre>
         <table>
           <thead><tr><th>Materia</th><th>Tema</th><th>Banco</th><th>Respondidas</th><th>Aciertos</th><th>Precisión</th></tr></thead>
           <tbody id="stats"></tbody>
+        </table>
+      </div>
+      <h3>Resultados por pregunta</h3>
+      <p class="hint">Se muestran las preguntas respondidas en la materia y el tema seleccionados en Práctica.</p>
+      <label><input id="misses-only" type="checkbox"> Solo preguntas falladas alguna vez</label>
+      <p id="scores-empty" class="hint">Todavía no hay respuestas para esta selección.</p>
+      <div id="scores-wrap" class="table-wrap" hidden>
+        <table class="score-table">
+          <thead><tr><th>Pregunta</th><th>Aciertos</th><th>Fallos</th><th>Última respuesta</th></tr></thead>
+          <tbody id="question-scores"></tbody>
         </table>
       </div>
       <h3>Historial de tests</h3>
