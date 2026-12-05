@@ -307,7 +307,7 @@ async function importLocalBanks() {
 function authenticate(req, res) {
   const username = process.env.APP_USERNAME || 'estudio';
   const password = process.env.APP_PASSWORD;
-  if (!password || password.length < 20) throw new HttpError(503, 'Configura APP_PASSWORD para habilitar el acceso.');
+  if (!password) throw new HttpError(503, 'Configura APP_PASSWORD para habilitar el acceso.');
   const expected = 'Basic ' + Buffer.from(username + ':' + password).toString('base64');
   const actual = req.headers.authorization || '';
   if (!timingSafeEqual(Buffer.from(digest(expected), 'hex'), Buffer.from(digest(actual), 'hex'))) {
