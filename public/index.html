@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Test por voz</title>
   <link rel="stylesheet" href="/style.css?v=4">
-  <script src="/app.js?v=5" defer></script>
+  <script src="/app.js?v=6" defer></script>
 </head>
 <body>
   <main>
@@ -43,6 +43,8 @@
           <label>Velocidad <input id="rate" type="range" min="0.65" max="1.15" step="0.05" value="1"></label>
         </div>
         <label><input id="auto" type="checkbox" checked> Activar el micrófono tras la lectura</label>
+        <label><input id="keep-awake" type="checkbox" checked> Mantener la pantalla encendida durante el test</label>
+        <p id="wake-status" class="hint" role="status"></p>
         <p class="hint">Las voces de OpenAI son sintéticas. Se envían el enunciado y las opciones para generar el MP3. El reconocimiento depende del navegador y puede usar su servicio de voz.</p>
       </details>
       <div id="exercise" hidden>

@@ -13,6 +13,9 @@ let pendingAnswer;
 let epoch = 0;
 let cancelMedia;
 let listening = false;
+let resumeListening = false;
+let screenLock;
+let requestingScreenLock = false;
 let summaryVersion = 0;
 let availableTopics = [];
 let questionScores = [];
@@ -70,6 +73,50 @@ function mediaFinished(token) {
   listening = false;
   controls();
   return true;
+}
+
+async function updateScreenLock() {
+  const wantsLock = () => attempt?.questions[position] && $('keep-awake').checked && !document.hidden;
+  if (!wantsLock()) {
+    const current = screenLock;
+    screenLock = undefined;
+    if (navigator.wakeLock) $('wake-status').textContent = '';
+    if (current && !current.released) await current.release().catch(() => {});
+    return;
+  }
+  if (!navigator.wakeLock || requestingScreenLock || (screenLock && !screenLock.released)) return;
+  requestingScreenLock = true;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (!wantsLock()) {
+      await lock.release();
+      return;
+    }
+    screenLock = lock;
+    $('wake-status').textContent = 'Pantalla activa durante el test.';
+    lock.addEventListener('release', () => {
+      if (screenLock !== lock) return;
+      screenLock = undefined;
+      $('wake-status').textContent = 'El sistema ha liberado el bloqueo de pantalla.';
+    });
+  } catch {
+    $('wake-status').textContent = 'El navegador no ha podido mantener la pantalla encendida.';
+  } finally {
+    requestingScreenLock = false;
+  }
+}
+
+function queueMicrophone(delay, options) {
+  const token = epoch;
+  const timer = setTimeout(() => {
+    if (!mediaFinished(token)) return;
+    if (!$('auto').checked) return;
+    if (document.hidden) resumeListening = true;
+    else listen(options);
+  }, delay);
+  cancelMedia = () => clearTimeout(timer);
+  listening = true;
+  controls();
 }
 
 function browserSpeech(text, finished, failed) {
@@ -156,7 +203,12 @@ async function readQuestion() {
 
 function afterReading() {
   status(feedback ? 'Di «repítemelo» para volver a escuchar o «siguiente» para avanzar.' : 'Responde con la letra de una opción.');
-  if ($('auto').checked && Recognition) listen({ automatic: true });
+  if (!$('auto').checked || !Recognition) return;
+  if (document.hidden) resumeListening = true;
+  else {
+    status('Activando el micrófono…');
+    queueMicrophone(400, { automatic: true });
+  }
 }
 
 const letterNames = { a: 'A', b: 'B', be: 'B', ve: 'B', c: 'C', ce: 'C', d: 'D', de: 'D' };
@@ -185,7 +237,7 @@ function interpret(transcript, corrected) {
   return Object.hasOwn(letterNames, choice) ? letterNames[choice] : undefined;
 }
 
-function listen({ automatic = false, rapidEnds = 0 } = {}) {
+function listen({ automatic = false, rapidEnds = 0, failures = 0 } = {}) {
   if (!Recognition || saving || !attempt?.questions[position] || document.hidden) return;
   cancel();
   const token = epoch;
@@ -193,6 +245,7 @@ function listen({ automatic = false, rapidEnds = 0 } = {}) {
   const began = Date.now();
   let timeout;
   let finished = false;
+  let inputStarted = false;
   recognition.lang = 'es-ES';
   recognition.continuous = false;
   recognition.interimResults = false;
@@ -210,23 +263,30 @@ function listen({ automatic = false, rapidEnds = 0 } = {}) {
     if (abort) stop();
     callback();
   };
-  const retry = message => {
+  const retry = (message, failedToListen = false) => {
     const nextRapidEnds = Date.now() - began < 1500 ? rapidEnds + 1 : 0;
-    if (!automatic || !$('auto').checked || document.hidden || nextRapidEnds >= 3) {
+    const nextFailures = failedToListen ? failures + 1 : 0;
+    if (!automatic || !$('auto').checked || nextRapidEnds >= 3 || nextFailures >= 3) {
       status(message + ' Pulsa Usar micrófono o usa los botones.');
       return;
     }
+    if (document.hidden) {
+      resumeListening = true;
+      return;
+    }
     status(message + ' Volviendo a escuchar…');
-    const restart = setTimeout(() => {
-      if (!mediaFinished(token)) return;
-      if ($('auto').checked && !document.hidden) listen({ automatic, rapidEnds: nextRapidEnds });
-      else status('Escucha pausada. Pulsa Usar micrófono para continuar.');
-    }, 500);
-    cancelMedia = () => clearTimeout(restart);
-    listening = true;
-    controls();
+    queueMicrophone(nextFailures ? 700 * nextFailures : 500,
+      { automatic, rapidEnds: nextRapidEnds, failures: nextFailures });
   };
   const noResponse = () => retry('No he oído ninguna respuesta.');
+  const failedInput = () => retry('El micrófono no llegó a activarse.', true);
+  recognition.onaudiostart = () => {
+    if (finished || token !== epoch) return;
+    inputStarted = true;
+    clearTimeout(timeout);
+    timeout = setTimeout(() => finish(true, noResponse), 20000);
+    status(feedback ? 'Escuchando… Di «sí» para repetir o «no» para avanzar.' : 'Escuchando… Di, por ejemplo, «B de Barcelona» o «repítemelo».');
+  };
   const validCommand = command => command === 'repeat' || command === 'next'
     || (!feedback && attempt.questions[position].options.some(option => option.key === command));
   recognition.onresult = event => {
@@ -243,26 +303,25 @@ function listen({ automatic = false, rapidEnds = 0 } = {}) {
       else retry(`No he entendido «${transcript}».`);
     });
   };
-  recognition.onerror = event => finish(false, () => {
+  recognition.onerror = event => finish(true, () => {
     if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-      $('auto').checked = false;
-      status('Permite el acceso al micrófono o usa los botones.');
+      status('El navegador pidió activar el micrófono manualmente. Pulsa Usar micrófono y permite el acceso.');
     } else if (event.error === 'no-speech') {
       noResponse();
     } else {
-      status('El navegador interrumpió el micrófono. Puedes reintentarlo o usar los botones.');
+      retry('El navegador interrumpió el micrófono.', true);
     }
   });
-  recognition.onend = () => finish(false, noResponse);
+  recognition.onend = () => finish(false, inputStarted ? noResponse : failedInput);
   cancelMedia = stop;
   listening = true;
-  timeout = setTimeout(() => finish(true, noResponse), 20000);
+  timeout = setTimeout(() => finish(true, failedInput), 6500);
   controls();
-  status(feedback ? 'Escuchando… Di «sí» para repetir o «no» para avanzar.' : 'Escuchando… Di, por ejemplo, «B de Barcelona» o «repítemelo».');
+  status('Activando el micrófono…');
   try {
     recognition.start();
   } catch {
-    finish(false, () => status('No se pudo iniciar el micrófono. Puedes usar los botones.'));
+    finish(true, failedInput);
   }
 }
 
@@ -347,6 +406,8 @@ function next() {
   const total = attempt.questions.length;
   attempt = undefined;
   feedback = undefined;
+  resumeListening = false;
+  updateScreenLock();
   $('count').textContent = 'Test finalizado';
   $('question').textContent = `${correct} aciertos de ${total} · ${percentage(correct, total)}`;
   $('options').replaceChildren();
@@ -481,6 +542,8 @@ async function startPractice(mode) {
     attempt = await response.json();
     position = 0;
     correct = 0;
+    resumeListening = false;
+    updateScreenLock();
     showQuestion();
     refreshSummary();
   } catch (error) {
@@ -494,10 +557,24 @@ $('start').onclick = () => startPractice('all');
 $('review').onclick = () => startPractice('review');
 $('repeat').onclick = readQuestion;
 $('listen').onclick = () => listen({ automatic: $('auto').checked });
+$('keep-awake').disabled = !navigator.wakeLock;
+if (!navigator.wakeLock) $('wake-status').textContent = 'Este navegador no permite mantener la pantalla encendida.';
+$('keep-awake').onchange = () => {
+  $('wake-status').textContent = '';
+  updateScreenLock();
+};
 document.addEventListener('visibilitychange', () => {
+  updateScreenLock();
   if (document.hidden && listening) {
+    resumeListening = $('auto').checked;
     cancel();
-    status('Escucha pausada. Pulsa Usar micrófono para continuar.');
+    status('Escucha pausada mientras la página está en segundo plano.');
+  } else if (!document.hidden && resumeListening) {
+    resumeListening = false;
+    if ($('auto').checked && attempt?.questions[position] && !saving && !cancelMedia) {
+      status('Reactivando el micrófono…');
+      queueMicrophone(400, { automatic: true });
+    }
   }
 });
 $('next').onclick = next;
@@ -506,11 +583,17 @@ $('leave').onclick = () => {
   attempt = undefined;
   feedback = undefined;
   pendingAnswer = undefined;
+  resumeListening = false;
+  updateScreenLock();
   $('exercise').hidden = true;
   status('Las respuestas registradas están en el historial.');
   controls();
 };
-$('stop').onclick = () => { cancel(); status('Audio detenido.'); };
+$('stop').onclick = () => {
+  resumeListening = false;
+  cancel();
+  status('Audio detenido.');
+};
 $('auto').disabled = !Recognition;
 if (!Recognition) status('El reconocimiento de voz no está disponible en este navegador. Puedes responder con los botones.');
 try {
