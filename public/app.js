@@ -1,0 +1,372 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const synth = window.speechSynthesis;
+let attempt;
+let position = 0;
+let correct = 0;
+let feedback;
+let saving = false;
+let starting = false;
+let pendingAnswer;
+let epoch = 0;
+let cancelMedia;
+let summaryVersion = 0;
+let availableTopics = [];
+const subjectName = subject => ({ ia: 'IA', filo: 'Filosofía' }[subject] ?? 'Sin materia');
+const topicName = topic => /^([1-9]|1[0-2])$/.test(topic) ? 'Tema ' + topic : topic;
+
+async function request(path, body, signal) {
+  const options = body === undefined ? { signal } : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body), signal,
+  };
+  const response = await fetch('/api/' + path, options);
+  if (!response.ok) {
+    const { error } = await response.json();
+    throw new Error(error);
+  }
+  return response;
+}
+
+function status(message) { $('status').textContent = message; }
+
+function controls() {
+  const hasQuestion = Boolean(attempt?.questions[position]);
+  const subject = $('subject').value;
+  $('start').disabled = starting || saving || hasQuestion
+    || !availableTopics.some(topic => !subject || topic.subject === subject);
+  $('subject').disabled = starting || hasQuestion;
+  $('topic').disabled = starting || hasQuestion;
+  $('import').querySelector('button').disabled = starting || hasQuestion || $('file').disabled;
+  $('repeat').disabled = !hasQuestion || saving;
+  $('listen').disabled = !hasQuestion || saving || !Recognition;
+  $('stop').disabled = !cancelMedia;
+  $('next').disabled = !hasQuestion || !feedback;
+  $('leave').hidden = !hasQuestion;
+  $('leave').disabled = saving;
+  for (const button of $('options').children) {
+    button.disabled = saving || Boolean(feedback) || Boolean(pendingAnswer && pendingAnswer !== button.dataset.key);
+  }
+}
+
+function cancel() {
+  epoch += 1;
+  cancelMedia?.();
+  cancelMedia = undefined;
+  controls();
+}
+
+function mediaFinished(token) {
+  if (token !== epoch || !cancelMedia) return false;
+  cancelMedia = undefined;
+  controls();
+  return true;
+}
+
+function browserSpeech(text, finished, failed) {
+  if (!synth) {
+    failed();
+    return;
+  }
+  const token = epoch;
+  const line = new SpeechSynthesisUtterance(text);
+  line.lang = 'es-ES';
+  line.rate = Number($('rate').value);
+  cancelMedia = () => synth.cancel();
+  line.onend = () => { if (mediaFinished(token)) finished(); };
+  line.onerror = () => { if (mediaFinished(token)) failed(); };
+  controls();
+  synth.speak(line);
+}
+
+function optionLabel({ key, text }) {
+  return text.trimStart().startsWith(key + '.') || text.trimStart().startsWith(key + ')')
+    ? text : `${key}. ${text}`;
+}
+
+async function readQuestion() {
+  const question = attempt?.questions[position];
+  if (!question || saving) return;
+  cancel();
+  const token = epoch;
+  const voice = $('voice').value;
+  status('Preparando la lectura…');
+  if (voice === 'local') {
+    browserSpeech([question.stem, ...question.options.map(optionLabel)].join('\n\n'),
+      afterReading, () => status('La voz del navegador no está disponible. Puedes responder en pantalla.'));
+    return;
+  }
+  const controller = new AbortController();
+  cancelMedia = () => controller.abort();
+  controls();
+  try {
+    const response = await request('speech', { id: question.id, voice }, controller.signal);
+    const blob = await response.blob();
+    if (token !== epoch) return;
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    const release = () => {
+      audio.pause();
+      audio.removeAttribute('src');
+      URL.revokeObjectURL(url);
+    };
+    cancelMedia = release;
+    audio.playbackRate = Number($('rate').value);
+    audio.onended = () => { release(); if (mediaFinished(token)) afterReading(); };
+    audio.onerror = () => { release(); if (mediaFinished(token)) status('No se pudo reproducir el MP3. Puedes volver a pulsar Leer de nuevo.'); };
+    try {
+      await audio.play();
+      if (token === epoch && cancelMedia) status('Leyendo pregunta…');
+    } catch (error) {
+      release();
+      throw error;
+    }
+  } catch (error) {
+    if (mediaFinished(token)) status(error.message + ' Puedes usar la voz del navegador o responder en pantalla.');
+  }
+}
+
+function afterReading() {
+  status(feedback ? 'Di «repite» para volver a escuchar o «siguiente» para avanzar.' : 'Responde con la letra de una opción.');
+  if ($('auto').checked && Recognition) listen();
+}
+
+function interpret(transcript, corrected) {
+  const words = transcript.toLowerCase().normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z]+/g, ' ').trim();
+  if (/^(repite|repetir|repite la pregunta|repitela|otra vez)$/.test(words)) return 'repeat';
+  if (corrected && /^(siguiente|continua|avanza|no|no repetir|no repitas)$/.test(words)) return 'next';
+  if (corrected && words === 'si') return 'repeat';
+  const option = /^(?:(?:mi respuesta es|respuesta|opcion|es) )?(?:la )?([abcd]|be|ce|de)(?: de (?:asturias|barcelona|casa|dedo))?$/.exec(words);
+  return option?.[1][0].toUpperCase();
+}
+
+function listen() {
+  if (!Recognition || saving || !attempt?.questions[position]) return;
+  cancel();
+  const token = epoch;
+  const recognition = new Recognition();
+  let transcript = '';
+  let error;
+  recognition.lang = 'es-ES';
+  recognition.onresult = event => { transcript = event.results[event.resultIndex][0].transcript; };
+  recognition.onerror = event => { error = event.error; };
+  recognition.onend = () => {
+    if (!mediaFinished(token)) return;
+    if (error === 'not-allowed' || error === 'service-not-allowed') {
+      $('auto').checked = false;
+      status('Permite el acceso al micrófono o usa los botones.');
+      return;
+    }
+    const command = interpret(transcript, Boolean(feedback));
+    if (command === 'repeat') readQuestion();
+    else if (command === 'next') next();
+    else if (!feedback && attempt.questions[position].options.some(option => option.key === command)) answer(command);
+    else status(transcript ? `He oído «${transcript}». Puedes volver a usar el micrófono o pulsar un botón.`
+      : 'No se registró una respuesta. Puedes volver a usar el micrófono o pulsar un botón.');
+  };
+  cancelMedia = () => { try { recognition.abort(); } catch { /* Already stopped. */ } };
+  controls();
+  try {
+    recognition.start();
+    status(feedback ? 'Escuchando… Di «sí» para repetir o «no» para avanzar.' : 'Escuchando… Di la letra de una opción o «repite».');
+  } catch {
+    mediaFinished(token);
+    status('No se pudo iniciar el micrófono. Puedes usar los botones.');
+  }
+}
+
+function showQuestion() {
+  const question = attempt.questions[position];
+  feedback = undefined;
+  pendingAnswer = undefined;
+  $('exercise').hidden = false;
+  $('count').textContent = `Pregunta ${position + 1} de ${attempt.questions.length} · ${correct} aciertos`;
+  $('progress').max = attempt.questions.length;
+  $('progress').value = position;
+  $('question').textContent = question.stem;
+  $('feedback').textContent = '';
+  $('options').replaceChildren(...question.options.map(option => {
+    const button = document.createElement('button');
+    button.dataset.key = option.key;
+    button.textContent = optionLabel(option);
+    button.setAttribute('aria-pressed', 'false');
+    button.onclick = () => answer(option.key);
+    return button;
+  }));
+  $('next').textContent = position === attempt.questions.length - 1 ? 'Ver resultado' : 'Siguiente';
+  controls();
+  readQuestion();
+}
+
+async function answer(selected) {
+  if (saving || feedback || (pendingAnswer && selected !== pendingAnswer)) return;
+  cancel();
+  pendingAnswer = selected;
+  saving = true;
+  controls();
+  try {
+    const response = await request('answer', { attempt: attempt.id, position, selected });
+    feedback = await response.json();
+    if (feedback.correct) correct += 1;
+    $('progress').value = position + 1;
+    $('count').textContent = `Pregunta ${position + 1} de ${attempt.questions.length} · ${correct} aciertos`;
+    $('feedback').textContent = `${feedback.correct ? 'Correcto.' : 'Incorrecto.'}\n${feedback.solution}`;
+    for (const button of $('options').children) button.setAttribute('aria-pressed', String(button.dataset.key === selected));
+    status('Puedes repetir la pregunta o avanzar.');
+    refreshSummary();
+  } catch (error) {
+    status(error.message + ' Vuelve a elegir la misma opción para reintentar el guardado.');
+  } finally {
+    saving = false;
+    controls();
+  }
+  if (feedback && $('auto').checked && Recognition) {
+    browserSpeech(`${feedback.correct ? 'Correcto.' : 'Incorrecto.'} ¿Quieres repetir la pregunta?`, afterReading,
+      () => status('Puedes repetir la pregunta o avanzar con los botones.'));
+  }
+}
+
+function next() {
+  if (!feedback) return;
+  cancel();
+  position += 1;
+  if (position < attempt.questions.length) {
+    showQuestion();
+    return;
+  }
+  const total = attempt.questions.length;
+  attempt = undefined;
+  feedback = undefined;
+  $('count').textContent = 'Test finalizado';
+  $('question').textContent = `${correct} aciertos de ${total} · ${percentage(correct, total)}`;
+  $('options').replaceChildren();
+  $('feedback').textContent = '';
+  status('Resultado guardado en el historial.');
+  controls();
+}
+
+function percentage(correctCount, answered) {
+  return answered ? Math.round(correctCount * 100 / answered) + ' %' : '—';
+}
+
+function row(values) {
+  const tr = document.createElement('tr');
+  for (const value of values) {
+    const td = document.createElement('td');
+    td.textContent = value;
+    tr.append(td);
+  }
+  return tr;
+}
+
+function updateTopics() {
+  const subject = $('subject').value;
+  const previous = $('topic').value;
+  const counts = new Map();
+  for (const entry of availableTopics) {
+    if (!subject || entry.subject === subject) {
+      counts.set(entry.topic, (counts.get(entry.topic) ?? 0) + entry.questions);
+    }
+  }
+  const topics = [...counts].sort(([first], [second]) =>
+    first.localeCompare(second, 'es', { numeric: true }));
+  $('topic').replaceChildren(new Option('Todos los temas', ''), ...topics.map(([topic, count]) =>
+    new Option(`${topicName(topic)} (${count})`, topic)));
+  if (counts.has(previous)) $('topic').value = previous;
+}
+
+$('subject').onchange = () => {
+  updateTopics();
+  controls();
+};
+
+async function refreshSummary() {
+  const version = ++summaryVersion;
+  try {
+    const { topics, history } = await (await request('summary')).json();
+    if (version !== summaryVersion) return;
+    availableTopics = topics;
+    updateTopics();
+    const answered = topics.reduce((sum, topic) => sum + topic.answered, 0);
+    const hits = topics.reduce((sum, topic) => sum + topic.correct, 0);
+    $('totals').textContent = topics.length
+      ? `${answered} respuestas · ${hits} aciertos · ${percentage(hits, answered)} de precisión global`
+      : 'Importa un banco para empezar.';
+    $('stats').replaceChildren(...topics.map(t => row([subjectName(t.subject), topicName(t.topic), t.questions, t.answered, t.correct, percentage(t.correct, t.answered)])));
+    $('history').replaceChildren(...history.map(item => row([
+      new Date(item.started).toLocaleString('es-ES', { dateStyle: 'medium', timeStyle: 'short' }),
+      item.subject ? subjectName(item.subject) : 'Todas las materias',
+      item.topic ? topicName(item.topic) : 'Todos los temas', item.finished ? 'Completo' : 'Incompleto',
+      `${item.answered}/${item.total}`, item.correct,
+    ])));
+    $('results-status').textContent = history.length ? '' : 'Aún no hay tests en el historial.';
+    controls();
+  } catch (error) {
+    if (version === summaryVersion) $('results-status').textContent = error.message;
+  }
+}
+
+$('import').onsubmit = async event => {
+  event.preventDefault();
+  const file = $('file').files[0];
+  if (!file) return;
+  $('file').disabled = true;
+  controls();
+  try {
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+    const response = await request('import', { filename: file.name, raw, topic: $('bank-topic').value.trim(), subject: $('bank-subject').value || null });
+    const data = await response.json();
+    $('import-status').textContent = data.duplicate
+      ? `Este banco ya estaba guardado (${data.count} preguntas).`
+      : `${data.count} preguntas importadas.`;
+    await refreshSummary();
+  } catch (error) {
+    $('import-status').textContent = error instanceof TypeError && /encoding|decod/i.test(error.message)
+      ? 'Guarda el archivo en UTF-8 antes de importarlo.' : error.message;
+  } finally {
+    $('file').disabled = false;
+    controls();
+  }
+};
+
+$('start').onclick = async () => {
+  starting = true;
+  controls();
+  try {
+    const response = await request('attempt', { topic: $('topic').value || null, subject: $('subject').value || null });
+    attempt = await response.json();
+    position = 0;
+    correct = 0;
+    showQuestion();
+    refreshSummary();
+  } catch (error) {
+    status(error.message);
+  } finally {
+    starting = false;
+    controls();
+  }
+};
+$('repeat').onclick = readQuestion;
+$('listen').onclick = listen;
+$('next').onclick = next;
+$('leave').onclick = () => {
+  cancel();
+  attempt = undefined;
+  feedback = undefined;
+  pendingAnswer = undefined;
+  $('exercise').hidden = true;
+  status('Las respuestas registradas están en el historial.');
+  controls();
+};
+$('stop').onclick = () => { cancel(); status('Audio detenido.'); };
+$('auto').disabled = !Recognition;
+if (!Recognition) status('El reconocimiento de voz no está disponible en este navegador. Puedes responder con los botones.');
+try {
+  const voice = localStorage.getItem('test-voz-voice');
+  if ([...$('voice').options].some(option => option.value === voice)) $('voice').value = voice;
+  $('voice').onchange = () => localStorage.setItem('test-voz-voice', $('voice').value);
+} catch { /* Storage is optional for preferences. */ }
+refreshSummary();

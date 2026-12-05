@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Test por voz</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Test por voz</h1>
+      <nav aria-label="Secciones">
+        <a href="#practica">Práctica</a>
+        <a href="#bancos">Importar</a>
+        <a href="#resultados">Resultados</a>
+      </nav>
+    </header>
+    <section id="practica" aria-labelledby="practice-title">
+      <h2 id="practice-title">Práctica</h2>
+      <div class="row">
+        <label>Materia <select id="subject"><option value="">Todas las materias</option><option value="ia">IA</option><option value="filo">Filosofía</option></select></label>
+        <label>Tema <select id="topic"><option value="">Todos los temas</option></select></label>
+        <button id="start" class="primary" disabled>Comenzar test</button>
+      </div>
+      <details>
+        <summary>Voz y micrófono</summary>
+        <div class="row">
+          <label>Voz
+            <select id="voice">
+              <option value="marin">Marin · OpenAI</option>
+              <option value="cedar">Cedar · tono grave</option>
+              <option value="coral">Coral</option>
+              <option value="nova">Nova</option>
+              <option value="alloy">Alloy</option>
+              <option value="sage">Sage</option>
+              <option value="shimmer">Shimmer</option>
+              <option value="local">Voz del navegador</option>
+            </select>
+          </label>
+          <label>Velocidad <input id="rate" type="range" min="0.65" max="1.15" step="0.05" value="1"></label>
+        </div>
+        <label><input id="auto" type="checkbox" checked> Activar el micrófono tras la lectura</label>
+        <p class="hint">Las voces de OpenAI son sintéticas. Se envían el enunciado y las opciones para generar el MP3. El reconocimiento depende del navegador y puede usar su servicio de voz.</p>
+      </details>
+      <div id="exercise" hidden>
+        <p id="count" class="hint"></p>
+        <progress id="progress" aria-label="Preguntas respondidas"></progress>
+        <h3 id="question"></h3>
+        <div id="options"></div>
+        <p id="feedback" aria-live="polite"></p>
+        <div class="row">
+          <button id="repeat" disabled>Leer de nuevo</button>
+          <button id="listen" disabled>Usar micrófono</button>
+          <button id="stop" disabled>Detener audio</button>
+          <button id="next" class="primary" disabled>Siguiente</button>
+          <button id="leave">Salir del test</button>
+        </div>
+      </div>
+      <p id="status" role="status"></p>
+    </section>
+    <section id="bancos" aria-labelledby="bank-title">
+      <h2 id="bank-title">Importar banco</h2>
+      <form id="import">
+        <div class="row">
+          <label>Archivo TXT, BAK o JSON <input type="file" id="file" accept=".txt,.json,.bak" required></label>
+          <label>Materia del banco <select id="bank-subject"><option value="">Sin materia</option><option value="ia">IA</option><option value="filo">Filosofía</option></select></label>
+          <label>Tema del banco <input id="bank-topic" type="text" maxlength="120" placeholder="Ej. Derecho administrativo" required></label>
+          <button class="primary">Importar</button>
+        </div>
+      </form>
+      <details>
+        <summary>Formatos admitidos</summary>
+        <p>En TXT o BAK de texto, puedes incluir una cabecera como «Unidad 7.». Numera el enunciado y añade entre dos y cuatro opciones y una línea de solución.</p>
+        <pre>1. ¿Cuál es la capital de Portugal?
+A. Oporto
+B. Lisboa
+C. Faro
+D. Braga
+Respuesta correcta: B. Lisboa</pre>
+        <p>En JSON, usa una lista con los campos <code>stem</code>, <code>options</code>, <code>key</code> y <code>solution</code>. Cada opción tiene <code>key</code> y <code>text</code>. Puedes incluir <code>topic</code> en cada pregunta para asignarle su propio tema.</p>
+      </details>
+      <p id="import-status" role="status"></p>
+    </section>
+    <section id="resultados" aria-labelledby="results-title">
+      <h2 id="results-title">Resultados</h2>
+      <p id="totals"></p>
+      <h3>Aprendizaje por tema</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Materia</th><th>Tema</th><th>Banco</th><th>Respondidas</th><th>Aciertos</th><th>Precisión</th></tr></thead>
+          <tbody id="stats"></tbody>
+        </table>
+      </div>
+      <h3>Historial de tests</h3>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Fecha</th><th>Materia</th><th>Tema</th><th>Estado</th><th>Respondidas</th><th>Aciertos</th></tr></thead>
+          <tbody id="history"></tbody>
+        </table>
+      </div>
+      <p id="results-status" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>
