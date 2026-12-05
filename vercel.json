@@ -1,7 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "outputDirectory": "public",
+  "buildCommand": "node build-vercel.mjs",
+  "outputDirectory": "vercel-static",
   "functions": {
     "api/quiz.mjs": {
       "includeFiles": "public/**",
