@@ -191,8 +191,9 @@ function listen() {
     finish(true, () => {
       if (command === 'repeat') readQuestion();
       else if (command === 'next') next();
-      else if (!feedback && attempt.questions[position].options.some(option => option.key === command)) answer(command);
-      else status(`He oído «${transcript}». Pulsa Usar micrófono para intentarlo otra vez o usa los botones.`);
+      else if (!feedback && attempt.questions[position].options.some(option => option.key === command)) {
+        answer(command, { spoken: true });
+      } else status(`He oído «${transcript}». Pulsa Usar micrófono para intentarlo otra vez o usa los botones.`);
     });
   };
   recognition.onerror = event => finish(false, () => {
@@ -240,7 +241,7 @@ function showQuestion() {
   readQuestion();
 }
 
-async function answer(selected) {
+async function answer(selected, { spoken = false } = {}) {
   if (saving || feedback || (pendingAnswer && selected !== pendingAnswer)) return;
   cancel();
   pendingAnswer = selected;
@@ -264,11 +265,27 @@ async function answer(selected) {
     saving = false;
     controls();
   }
-  if (feedback && $('auto').checked && Recognition) {
+  if (!feedback) return;
+  const verdict = feedback.correct ? 'Correcto.' : 'Incorrecto.';
+  if (spoken) {
+    status(position === attempt.questions.length - 1
+      ? 'Respuesta corregida. Mostrando el resultado…'
+      : 'Respuesta corregida. Pasando a la siguiente pregunta…');
+    browserSpeech(verdict, () => advanceAfterFeedback(1200), () => advanceAfterFeedback(2400));
+  } else if ($('auto').checked && Recognition) {
     status('Respuesta corregida. Di «sí» para repetir o «no» para avanzar cuando se active el micrófono. También puedes usar los botones.');
-    browserSpeech(`${feedback.correct ? 'Correcto.' : 'Incorrecto.'} ¿Quieres repetir la pregunta?`, afterReading,
+    browserSpeech(`${verdict} ¿Quieres repetir la pregunta?`, afterReading,
       () => status('Puedes repetir la pregunta o avanzar con los botones.'));
   }
+}
+
+function advanceAfterFeedback(delay) {
+  const token = epoch;
+  const timeout = setTimeout(() => {
+    if (mediaFinished(token)) next();
+  }, delay);
+  cancelMedia = () => clearTimeout(timeout);
+  controls();
 }
 
 function next() {
