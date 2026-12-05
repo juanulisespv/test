@@ -228,11 +228,16 @@ async function readQuestion() {
 function afterReading() {
   status(feedback ? 'Di «repítemelo» para volver a escuchar o «siguiente» para avanzar.' : 'Responde con la letra de una opción.');
   if (!$('auto').checked || !Recognition) return;
-  if (document.hidden) resumeListening = true;
-  else {
-    status('Activando el micrófono…');
-    queueMicrophone(400, { automatic: true });
-  }
+  const openMicrophone = () => {
+    if (!$('auto').checked) return;
+    if (document.hidden) resumeListening = true;
+    else {
+      status('Activando el micrófono…');
+      queueMicrophone(400, { automatic: true });
+    }
+  };
+  if (feedback || document.hidden) openMicrophone();
+  else browserSpeech('Puedes contestar ahora.', openMicrophone, openMicrophone);
 }
 
 const letterNames = { a: 'A', b: 'B', be: 'B', ve: 'B', c: 'C', ce: 'C', d: 'D', de: 'D' };
@@ -273,7 +278,7 @@ function listen({ automatic = false, rapidEnds = 0, failures = 0 } = {}) {
   let finished = false;
   let inputStarted = false;
   recognition.lang = 'es-ES';
-  recognition.continuous = false;
+  recognition.continuous = true;
   recognition.interimResults = false;
   recognition.maxAlternatives = 3;
 
@@ -310,25 +315,30 @@ function listen({ automatic = false, rapidEnds = 0, failures = 0 } = {}) {
     if (finished || token !== epoch) return;
     inputStarted = true;
     clearTimeout(timeout);
-    timeout = setTimeout(() => finish(true, noResponse), 20000);
     status(feedback ? 'Escuchando… Di «sí» para repetir o «no» para avanzar.' : 'Escuchando… Di, por ejemplo, «B de Barcelona» o «repítemelo».');
   };
   const validCommand = command => command === 'repeat' || command === 'next' || command === 'stop'
     || (!feedback && attempt.questions[position].options.some(option => option.key === command));
   recognition.onresult = event => {
-    const result = event.results[event.resultIndex];
-    if (finished || token !== epoch || !cancelMedia || result.isFinal === false || !result.length) return;
-    const transcript = result[0].transcript;
-    const primary = interpret(transcript, Boolean(feedback));
-    const alternatives = new Set(Array.from(result, item => interpret(item.transcript, Boolean(feedback))).filter(validCommand));
-    const command = validCommand(primary) ? primary : alternatives.size === 1 ? [...alternatives][0] : undefined;
-    finish(true, () => {
-      if (command === 'repeat') readQuestion();
-      else if (command === 'next') next();
-      else if (command === 'stop') leavePractice();
-      else if (command) answer(command, { spoken: true });
-      else retry(`No he entendido «${transcript}».`);
-    });
+    if (finished || token !== epoch || !cancelMedia) return;
+    for (let i = event.resultIndex; i < event.results.length; i += 1) {
+      const result = event.results[i];
+      if (result.isFinal === false || !result.length) continue;
+      const transcript = result[0].transcript;
+      const primary = interpret(transcript, Boolean(feedback));
+      const alternatives = new Set(Array.from(result, item => interpret(item.transcript, Boolean(feedback))).filter(validCommand));
+      if (!validCommand(primary) || alternatives.size > 1) {
+        status(`No he entendido una respuesta clara («${transcript}»). Sigo escuchando. Prueba «B de Barcelona» o «repítemelo».`);
+        continue;
+      }
+      finish(true, () => {
+        if (primary === 'repeat') readQuestion();
+        else if (primary === 'next') next();
+        else if (primary === 'stop') leavePractice();
+        else answer(primary, { spoken: true });
+      });
+      return;
+    }
   };
   recognition.onerror = event => finish(true, () => {
     if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {

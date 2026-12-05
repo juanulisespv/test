@@ -20,6 +20,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
@@ -53,6 +54,7 @@ public final class PracticeService extends Service {
     private File playingFile;
     private MediaPlayer player;
     private SpeechRecognizer recognizer;
+    private Runnable recognitionTimeout;
     private TextToSpeech tts;
     private boolean voiceReady;
     private Runnable afterFeedback;
@@ -257,7 +259,8 @@ public final class PracticeService extends Service {
             player.setOnCompletionListener(media -> {
                 if (token != generation) return;
                 releasePlayer();
-                scheduleListen(400);
+                report("Preparado para escuchar.");
+                sayFeedback("Puedes contestar ahora.", () -> scheduleListen(150));
             });
             player.setOnErrorListener((media, what, extra) -> {
                 if (token == generation) audioFailed();
@@ -304,9 +307,13 @@ public final class PracticeService extends Service {
             return;
         }
         int token = ++generation;
-        routeHeadset();
+        long startedAt = SystemClock.elapsedRealtime();
+        if (!routed) routeHeadset();
         try {
-            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            if (recognizer == null) {
+                recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+                report("Activando el micrófono…");
+            }
             recognizer.setRecognitionListener(new RecognitionListener() {
                 @Override public void onReadyForSpeech(Bundle params) {
                     if (token == generation) report("Escuchando…");
@@ -325,18 +332,19 @@ public final class PracticeService extends Service {
                         return;
                     }
                     boolean normal = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT;
-                    retryListening(token, normal ? 0 : errors + 1);
+                    boolean endedImmediately = SystemClock.elapsedRealtime() - startedAt < 800;
+                    retryListening(token, normal && !endedImmediately ? 0 : errors + 1, false);
                 }
                 @Override public void onResults(Bundle result) {
                     if (token != generation) return;
                     ArrayList<String> readings = result.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                    String command = null;
-                    if (readings != null) {
+                    String command = readings == null || readings.isEmpty() ? null : VoiceCommand.parse(readings.get(0));
+                    if (!usableCommand(command)) command = null;
+                    if (command != null) {
                         for (String phrase : readings) {
-                            String parsed = VoiceCommand.parse(phrase);
-                            if (parsed == null) continue;
-                            if (parsed.equals(VoiceCommand.REPEAT) || parsed.equals(VoiceCommand.STOP) || validChoice(parsed)) {
-                                command = parsed;
+                            String alternative = VoiceCommand.parse(phrase);
+                            if (usableCommand(alternative) && !command.equals(alternative)) {
+                                command = null;
                                 break;
                             }
                         }
@@ -344,7 +352,10 @@ public final class PracticeService extends Service {
                     if (VoiceCommand.REPEAT.equals(command)) readQuestion();
                     else if (VoiceCommand.STOP.equals(command)) stopPractice();
                     else if (command != null) answer(command);
-                    else retryListening(token, 0);
+                    else {
+                        report("Respuesta poco clara. Di, por ejemplo, «B de Barcelona».");
+                        retryListening(token, 0, false);
+                    }
                 }
             });
             Intent config = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -352,28 +363,43 @@ public final class PracticeService extends Service {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false);
-            report("Activando el micrófono…");
+            recognitionTimeout = () -> retryListening(token, errors + 1, true);
+            main.postDelayed(recognitionTimeout, 20000);
             recognizer.startListening(config);
-            main.postDelayed(() -> {
-                if (token == generation) retryListening(token, errors + 1);
-            }, 20000);
         } catch (RuntimeException error) {
-            retryListening(token, errors + 1);
+            retryListening(token, errors + 1, true);
         }
     }
 
-    private void retryListening(int token, int errors) {
+    private boolean usableCommand(String command) {
+        return command != null && (VoiceCommand.REPEAT.equals(command) || VoiceCommand.STOP.equals(command) || validChoice(command));
+    }
+
+    private void retryListening(int token, int errors, boolean resetRecognizer) {
         if (token != generation) return;
-        stopStage();
+        int current = ++generation;
+        clearRecognitionTimeout();
         if (errors >= 3) {
+            stopStage();
             report("El reconocimiento se interrumpió. Abre la app y pulsa Usar micrófono.");
             return;
         }
-        report("Volviendo a escuchar…");
-        final int current = generation;
+        if (resetRecognizer) destroyRecognizer();
+        // Normal platform callbacks end this utterance. Keep the recognizer and Bluetooth route.
         main.postDelayed(() -> {
             if (active && generation == current) startListening(errors);
-        }, errors == 0 ? 500 : errors * 900L);
+        }, errors == 0 ? 350 : errors * 900L);
+    }
+
+    private void clearRecognitionTimeout() {
+        if (recognitionTimeout != null) main.removeCallbacks(recognitionTimeout);
+        recognitionTimeout = null;
+    }
+
+    private void destroyRecognizer() {
+        if (recognizer == null) return;
+        recognizer.destroy();
+        recognizer = null;
     }
 
     private void routeHeadset() {
@@ -535,10 +561,8 @@ public final class PracticeService extends Service {
             pending.cancel(true);
             pending = null;
         }
-        if (recognizer != null) {
-            recognizer.destroy();
-            recognizer = null;
-        }
+        clearRecognitionTimeout();
+        destroyRecognizer();
         clearHeadsetRoute();
         releasePlayer();
         utteranceId = null;
